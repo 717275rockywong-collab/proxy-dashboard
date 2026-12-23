@@ -19,6 +19,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { Sidebar, type NavTabId } from './components/Sidebar';
+import { MobileTabBar } from './components/MobileTabBar';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { SparklineChart } from './components/SparklineChart';
 import { WavyProgressBar } from './components/WavyProgressBar';
@@ -233,9 +234,34 @@ export function App() {
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <main className="mx-auto w-full max-w-[1360px] flex-1 px-6 pb-8 pt-6 lg:px-8">
-          {/* Top Header */}
-          <header className="mb-6 flex items-center justify-between">
+        {/* Mobile iOS 27 Liquid Glass Sticky Header */}
+        <header
+          className="ios-glass-header sticky top-0 z-30 flex items-center justify-between px-4 pb-3 lg:hidden"
+          style={{ paddingTop: 'max(14px, env(safe-area-inset-top))' }}
+        >
+          <h1 className="text-[24px] font-bold tracking-[-0.025em] text-white">
+            {TAB_TITLES[activeTab]}
+          </h1>
+
+          <div
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] font-medium transition-all duration-200 ${
+              isRunning
+                ? 'bg-[#10B981]/[0.16] text-[#34D399] ring-1 ring-[#10B981]/30'
+                : 'bg-[#F59E0B]/[0.15] text-[#FBBF24] ring-1 ring-[#F59E0B]/30'
+            }`}
+          >
+            {isRunning ? (
+              <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
+            ) : (
+              <Pause className="h-3.5 w-3.5" strokeWidth={2.3} />
+            )}
+            <span>{isRunning ? '已連線' : '已暫停'}</span>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-[1360px] flex-1 px-3.5 pb-28 pt-4 sm:px-5 lg:px-8 lg:pb-8 lg:pt-6">
+          {/* Desktop Top Header */}
+          <header className="mb-6 hidden items-center justify-between lg:flex">
             <h1 className="text-[26px] font-bold tracking-[-0.02em] text-white">
               {TAB_TITLES[activeTab]}
             </h1>
@@ -258,14 +284,14 @@ export function App() {
           </header>
 
           {activeTab === 'dashboard' ? (
-            <div className="flex flex-col gap-4">
-              {/* Row 1: 2 : 1 : 1 */}
+            <div className="flex flex-col gap-3.5 lg:gap-4">
+              {/* Row 1: Mobile = Core(2) + Upload(1)/Download(1) side-by-side; Desktop = 2 : 1 : 1 */}
               <section
                 aria-label="核心狀態與即時速率"
-                className="grid grid-cols-1 gap-4 lg:grid-cols-4"
+                className="grid grid-cols-2 gap-3.5 lg:grid-cols-4 lg:gap-4"
               >
                 {/* Core Status Card (2 cols) */}
-                <div className="bento-card relative flex min-h-[192px] items-center justify-between gap-6 overflow-hidden p-6 lg:col-span-2">
+                <div className="bento-card relative col-span-2 flex min-h-[168px] items-center justify-between gap-4 overflow-hidden p-5 sm:min-h-[192px] sm:gap-6 sm:p-6">
                   {/* Subtle radial ambient glow behind play button */}
                   <div
                     className={`pointer-events-none absolute -right-12 top-1/2 h-52 w-52 -translate-y-1/2 rounded-full transition-opacity duration-500 ${
@@ -356,44 +382,47 @@ export function App() {
                     type="button"
                     onClick={() => setIsRunning((r) => !r)}
                     aria-label={isRunning ? '暫停代理連線' : '啟動代理連線'}
-                    className={`relative z-10 flex h-[78px] w-[78px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#3B82F6] text-white transition-all duration-200 hover:scale-[1.04] hover:bg-[#4F90F8] active:scale-[0.97] ${
+                    className={`relative z-10 flex h-[66px] w-[66px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#3B82F6] text-white transition-all duration-200 hover:scale-[1.04] hover:bg-[#4F90F8] active:scale-[0.94] sm:h-[78px] sm:w-[78px] ${
                       isRunning ? 'power-glow-active' : 'power-glow-paused bg-[#2563EB]/80'
                     }`}
                   >
                     {isRunning ? (
-                      <Pause className="h-8 w-8 fill-white" strokeWidth={1.8} />
+                      <Pause className="h-7 w-7 fill-white sm:h-8 sm:w-8" strokeWidth={1.8} />
                     ) : (
                       <Play
-                        className="ml-1 h-8 w-8 fill-white"
+                        className="ml-0.5 h-7 w-7 fill-white sm:ml-1 sm:h-8 sm:w-8"
                         strokeWidth={1.8}
                       />
                     )}
                   </button>
                 </div>
 
-                {/* Upload Speed Card (1 col) */}
-                <div className="bento-card flex min-h-[192px] flex-col justify-between overflow-hidden pt-5">
-                  <div className="px-5">
-                    <div className="mb-3 flex items-center justify-between text-[13px]">
-                      <span className="flex items-center gap-1.5 font-medium text-[#8B92A5]">
+                {/* Upload Speed Card (1 col — side by side on mobile) */}
+                <div className="bento-card flex min-h-[156px] flex-col justify-between overflow-hidden pt-4 sm:min-h-[192px] sm:pt-5">
+                  <div className="px-4 sm:px-5">
+                    <div className="mb-2 flex items-center justify-between gap-1 text-[12px] sm:mb-3 sm:text-[13px]">
+                      <span className="flex items-center gap-1 font-medium text-[#8B92A5] sm:gap-1.5">
                         <ArrowUp
                           className="h-3.5 w-3.5 text-[#2DD4BF]"
                           strokeWidth={2.2}
                         />
                         上傳
                       </span>
-                      <span className="tabular-nums text-[12px] text-[#8B92A5]">
+                      <span className="tabular-nums hidden text-[12px] text-[#8B92A5] sm:inline">
                         峰值 {uploadPeak.toFixed(1)} KB/s
+                      </span>
+                      <span className="tabular-nums text-[10.5px] text-[#8B92A5] sm:hidden">
+                        {uploadPeak.toFixed(1)}
                       </span>
                     </div>
 
-                    <div className="tabular-nums text-[28px] font-bold leading-tight tracking-[-0.025em] text-white">
+                    <div className="tabular-nums text-[22px] font-bold leading-tight tracking-[-0.025em] text-white sm:text-[28px]">
                       {isRunning ? uploadRate.toFixed(1) : '0.0'}
-                      <span className="ml-1.5 text-[14px] font-medium text-[#8B92A5]">
+                      <span className="ml-1 text-[11.5px] font-medium text-[#8B92A5] sm:ml-1.5 sm:text-[14px]">
                         KB/s
                       </span>
                     </div>
-                    <div className="tabular-nums mt-1 text-[12px] text-[#8B92A5]">
+                    <div className="tabular-nums mt-0.5 text-[11px] text-[#8B92A5] sm:mt-1 sm:text-[12px]">
                       累計 {formatBytesKB(uploadTotalKB)}
                     </div>
                   </div>
@@ -404,34 +433,37 @@ export function App() {
                       strokeColor="#2DD4BF"
                       gradientId="sparkUploadGrad"
                       isPaused={!isRunning}
-                      height={56}
+                      height={48}
                     />
                   </div>
                 </div>
 
-                {/* Download Speed Card (1 col) */}
-                <div className="bento-card flex min-h-[192px] flex-col justify-between overflow-hidden pt-5">
-                  <div className="px-5">
-                    <div className="mb-3 flex items-center justify-between text-[13px]">
-                      <span className="flex items-center gap-1.5 font-medium text-[#8B92A5]">
+                {/* Download Speed Card (1 col — side by side on mobile) */}
+                <div className="bento-card flex min-h-[156px] flex-col justify-between overflow-hidden pt-4 sm:min-h-[192px] sm:pt-5">
+                  <div className="px-4 sm:px-5">
+                    <div className="mb-2 flex items-center justify-between gap-1 text-[12px] sm:mb-3 sm:text-[13px]">
+                      <span className="flex items-center gap-1 font-medium text-[#8B92A5] sm:gap-1.5">
                         <ArrowDown
                           className="h-3.5 w-3.5 text-[#3B82F6]"
                           strokeWidth={2.2}
                         />
                         下載
                       </span>
-                      <span className="tabular-nums text-[12px] text-[#8B92A5]">
+                      <span className="tabular-nums hidden text-[12px] text-[#8B92A5] sm:inline">
                         峰值 {downloadPeak.toFixed(1)} KB/s
+                      </span>
+                      <span className="tabular-nums text-[10.5px] text-[#8B92A5] sm:hidden">
+                        {downloadPeak.toFixed(1)}
                       </span>
                     </div>
 
-                    <div className="tabular-nums text-[28px] font-bold leading-tight tracking-[-0.025em] text-white">
+                    <div className="tabular-nums text-[22px] font-bold leading-tight tracking-[-0.025em] text-white sm:text-[28px]">
                       {isRunning ? downloadRate.toFixed(1) : '0.0'}
-                      <span className="ml-1.5 text-[14px] font-medium text-[#8B92A5]">
+                      <span className="ml-1 text-[11.5px] font-medium text-[#8B92A5] sm:ml-1.5 sm:text-[14px]">
                         KB/s
                       </span>
                     </div>
-                    <div className="tabular-nums mt-1 text-[12px] text-[#8B92A5]">
+                    <div className="tabular-nums mt-0.5 text-[11px] text-[#8B92A5] sm:mt-1 sm:text-[12px]">
                       累計 {formatBytesKB(downloadTotalKB)}
                     </div>
                   </div>
@@ -442,19 +474,19 @@ export function App() {
                       strokeColor="#3B82F6"
                       gradientId="sparkDownloadGrad"
                       isPaused={!isRunning}
-                      height={56}
+                      height={48}
                     />
                   </div>
                 </div>
               </section>
 
-              {/* Row 2: Control Strip (2 : 1 : 1) */}
+              {/* Row 2: Control Strip (Mobile = Outbound(2) + 2 Control Center tiles; Desktop = 2 : 1 : 1) */}
               <section
                 aria-label="代理控制列"
-                className="grid grid-cols-1 gap-4 lg:grid-cols-4"
+                className="grid grid-cols-2 gap-3.5 lg:grid-cols-4 lg:gap-4"
               >
                 {/* Outbound Mode Card (2 cols) */}
-                <div className="bento-card flex min-h-[68px] flex-wrap items-center justify-between gap-4 px-5 py-3.5 lg:col-span-2">
+                <div className="bento-card col-span-2 flex min-h-[68px] flex-col items-stretch justify-between gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:px-5">
                   <div className="flex items-center gap-2.5 text-[14px] font-medium text-[#E5E7EB]">
                     <Route
                       className="h-[18px] w-[18px] text-[#8B92A5]"
@@ -466,7 +498,7 @@ export function App() {
                   <div
                     role="radiogroup"
                     aria-label="出站模式選擇"
-                    className="inline-flex items-center rounded-full border border-white/[0.06] bg-[#0B0D13]/80 p-1"
+                    className="flex w-full items-center rounded-full border border-white/[0.08] bg-[#0B0D13]/80 p-1 sm:inline-flex sm:w-auto"
                   >
                     {(['rule', 'global', 'direct'] as OutboundMode[]).map(
                       (mode) => {
@@ -479,7 +511,7 @@ export function App() {
                             role="radio"
                             aria-checked={active}
                             onClick={() => setOutboundMode(mode)}
-                            className={`cursor-pointer rounded-full px-4 py-1.5 text-[13px] font-medium transition-all duration-200 ${
+                            className={`flex-1 cursor-pointer rounded-full px-4 py-1.5 text-[13px] font-medium transition-all duration-200 active:scale-[0.96] sm:flex-none ${
                               active
                                 ? 'bg-[#3B82F6] text-white shadow-[0_2px_10px_rgba(59,130,246,0.4)]'
                                 : 'text-[#8B92A5] hover:text-white'
@@ -493,35 +525,67 @@ export function App() {
                   </div>
                 </div>
 
-                {/* System Proxy Card (1 col) */}
-                <div className="bento-card flex min-h-[68px] items-center justify-between gap-3 px-5 py-3.5">
-                  <div className="flex items-center gap-2.5 text-[14px] font-medium text-[#E5E7EB]">
-                    <Monitor
-                      className="h-[18px] w-[18px] text-[#8B92A5]"
-                      strokeWidth={1.85}
-                    />
-                    <span>系統代理</span>
+                {/* System Proxy Card (1 col — Control Center tile on mobile) */}
+                <div className="bento-card flex min-h-[68px] flex-col items-start justify-between gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:px-5">
+                  <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-start sm:gap-2.5">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/[0.07] text-[#E5E7EB] sm:h-auto sm:w-auto sm:rounded-none sm:bg-transparent sm:text-[#8B92A5]">
+                      <Monitor
+                        className="h-[17px] w-[17px] sm:h-[18px] sm:w-[18px]"
+                        strokeWidth={1.85}
+                      />
+                    </span>
+                    <span className="hidden text-[14px] font-medium text-[#E5E7EB] sm:inline">
+                      系統代理
+                    </span>
+                    <div className="sm:hidden">
+                      <ToggleSwitch
+                        checked={systemProxy}
+                        onChange={setSystemProxy}
+                        ariaLabel="切換系統代理"
+                        size="sm"
+                      />
+                    </div>
                   </div>
-                  <ToggleSwitch
-                    checked={systemProxy}
-                    onChange={setSystemProxy}
-                    ariaLabel="切換系統代理"
-                  />
+                  <span className="text-[13.5px] font-medium text-[#E5E7EB] sm:hidden">
+                    系統代理
+                  </span>
+                  <div className="hidden sm:block">
+                    <ToggleSwitch
+                      checked={systemProxy}
+                      onChange={setSystemProxy}
+                      ariaLabel="切換系統代理"
+                    />
+                  </div>
                 </div>
 
-                {/* Virtual NIC Card (1 col) */}
-                <div className="bento-card flex min-h-[68px] items-center justify-between gap-3 px-5 py-3.5">
-                  <div className="flex items-center gap-2.5 text-[14px] font-medium text-[#E5E7EB]">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#3B82F6] text-white shadow-[0_0_14px_rgba(59,130,246,0.35)]">
+                {/* Virtual NIC Card (1 col — Control Center tile on mobile) */}
+                <div className="bento-card flex min-h-[68px] flex-col items-start justify-between gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:px-5">
+                  <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-start sm:gap-2.5">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#3B82F6] text-white shadow-[0_0_14px_rgba(59,130,246,0.35)] sm:rounded-lg">
                       <Shield className="h-[16px] w-[16px]" strokeWidth={2} />
                     </span>
-                    <span>虛擬網卡</span>
+                    <span className="hidden text-[14px] font-medium text-[#E5E7EB] sm:inline">
+                      虛擬網卡
+                    </span>
+                    <div className="sm:hidden">
+                      <ToggleSwitch
+                        checked={virtualNic}
+                        onChange={setVirtualNic}
+                        ariaLabel="切換虛擬網卡"
+                        size="sm"
+                      />
+                    </div>
                   </div>
-                  <ToggleSwitch
-                    checked={virtualNic}
-                    onChange={setVirtualNic}
-                    ariaLabel="切換虛擬網卡"
-                  />
+                  <span className="text-[13.5px] font-medium text-[#E5E7EB] sm:hidden">
+                    虛擬網卡
+                  </span>
+                  <div className="hidden sm:block">
+                    <ToggleSwitch
+                      checked={virtualNic}
+                      onChange={setVirtualNic}
+                      ariaLabel="切換虛擬網卡"
+                    />
+                  </div>
                 </div>
               </section>
 
@@ -827,6 +891,9 @@ export function App() {
           )}
         </main>
       </div>
+
+      {/* Mobile iOS 27 Floating Liquid Glass Tab Bar */}
+      <MobileTabBar activeTab={activeTab} onSelectTab={setActiveTab} />
     </div>
   );
 }

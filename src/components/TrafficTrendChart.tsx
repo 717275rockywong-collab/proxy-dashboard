@@ -61,7 +61,7 @@ function CustomTooltip({ active, payload }: CustomTooltipProps) {
 export function TrafficTrendChart({ data, isPaused }: TrafficTrendChartProps) {
   return (
     <div
-      className={`h-[190px] w-full transition-opacity duration-300 ${
+      className={`h-[160px] w-full transition-opacity duration-300 lg:h-[190px] ${
         isPaused ? 'opacity-50' : 'opacity-100'
       }`}
     >

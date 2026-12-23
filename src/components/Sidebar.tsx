@@ -36,7 +36,7 @@ export function Sidebar({
 }: SidebarProps) {
   return (
     <aside
-      className={`sticky top-0 flex h-screen shrink-0 flex-col border-r border-white/[0.06] bg-[#0F1219] transition-[width] duration-250 ease-out ${
+      className={`sticky top-0 hidden h-screen shrink-0 flex-col border-r border-white/[0.06] bg-[#0F1219] transition-[width] duration-250 ease-out lg:flex ${
         collapsed ? 'w-[70px]' : 'w-[210px]'
       }`}
     >
