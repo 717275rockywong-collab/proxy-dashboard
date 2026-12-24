@@ -36,7 +36,7 @@ export function Sidebar({
 }: SidebarProps) {
   return (
     <aside
-      className={`sticky top-0 hidden h-screen shrink-0 flex-col border-r border-white/[0.06] bg-[#0F1219] transition-[width] duration-250 ease-out lg:flex ${
+      className={`sticky top-0 hidden h-screen shrink-0 flex-col border-r border-slate-900/[0.08] bg-white transition-[width,background-color,border-color] duration-250 ease-out dark:border-white/[0.06] dark:bg-[#0F1219] lg:flex ${
         collapsed ? 'w-[70px]' : 'w-[210px]'
       }`}
     >
@@ -52,7 +52,7 @@ export function Sidebar({
           onClick={onToggleCollapse}
           aria-label={collapsed ? '展開側邊欄' : '收合側邊欄'}
           title={collapsed ? '展開側邊欄' : '收合側邊欄'}
-          className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-[#8B92A5] transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/25"
+          className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-900/[0.05] hover:text-slate-900 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-slate-400/40 dark:text-[#8B92A5] dark:hover:bg-white/[0.06] dark:hover:text-white dark:focus-visible:ring-white/25"
         >
           <PanelLeft className="h-[18px] w-[18px]" strokeWidth={1.75} />
         </button>
@@ -75,22 +75,22 @@ export function Sidebar({
                 collapsed ? 'justify-center px-0' : 'gap-3 px-3.5'
               } ${
                 isActive
-                  ? 'bg-[#3B82F6]/[0.13] text-[#3B82F6]'
-                  : 'text-[#8B92A5] hover:bg-white/[0.04] hover:text-[#E5E7EB]'
+                  ? 'bg-[#3B82F6]/[0.12] text-[#2563EB] dark:bg-[#3B82F6]/[0.13] dark:text-[#3B82F6]'
+                  : 'text-slate-500 hover:bg-slate-900/[0.04] hover:text-slate-900 dark:text-[#8B92A5] dark:hover:bg-white/[0.04] dark:hover:text-[#E5E7EB]'
               }`}
             >
               {/* Left 3px bright blue active indicator bar */}
               {isActive && (
                 <span
-                  className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-[#3B82F6] shadow-[0_0_10px_rgba(59,130,246,0.7)]"
+                  className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-[#3B82F6] shadow-[0_0_10px_rgba(59,130,246,0.65)]"
                   aria-hidden="true"
                 />
               )}
               <Icon
                 className={`h-[18px] w-[18px] shrink-0 transition-colors ${
                   isActive
-                    ? 'text-[#3B82F6]'
-                    : 'text-[#8B92A5] group-hover:text-[#E5E7EB]'
+                    ? 'text-[#2563EB] dark:text-[#3B82F6]'
+                    : 'text-slate-500 group-hover:text-slate-900 dark:text-[#8B92A5] dark:group-hover:text-[#E5E7EB]'
                 }`}
                 strokeWidth={isActive ? 2 : 1.75}
               />

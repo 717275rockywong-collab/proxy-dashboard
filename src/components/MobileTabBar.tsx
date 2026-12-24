@@ -47,13 +47,15 @@ export function MobileTabBar({ activeTab, onSelectTab }: MobileTabBarProps) {
               aria-current={isActive ? 'page' : undefined}
               className={`relative flex flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-full py-2 text-[10.5px] font-medium tracking-tight transition-all duration-200 active:scale-[0.94] ${
                 isActive
-                  ? 'ios-glass-tab-active text-[#60A5FA]'
-                  : 'text-[#8B92A5] hover:text-white'
+                  ? 'ios-glass-tab-active text-[#2563EB] dark:text-[#60A5FA]'
+                  : 'text-slate-500 hover:text-slate-900 dark:text-[#8B92A5] dark:hover:text-white'
               }`}
             >
               <Icon
                 className={`h-[19px] w-[19px] transition-transform duration-200 ${
-                  isActive ? 'scale-[1.06] text-[#60A5FA]' : 'text-[#9CA3AF]'
+                  isActive
+                    ? 'scale-[1.06] text-[#2563EB] dark:text-[#60A5FA]'
+                    : 'text-slate-500 dark:text-[#9CA3AF]'
                 }`}
                 strokeWidth={isActive ? 2.15 : 1.75}
               />

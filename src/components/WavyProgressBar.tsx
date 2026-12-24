@@ -9,7 +9,7 @@ interface WavyProgressBarProps {
 export function WavyProgressBar({
   percent,
   activeColor = '#3B82F6',
-  trackColor = 'rgba(255,255,255,0.12)',
+  trackColor = 'var(--wave-track)',
 }: WavyProgressBarProps) {
   const clamped = Math.max(0, Math.min(100, percent));
   const viewWidth = 260;

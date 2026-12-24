@@ -30,10 +30,10 @@ export function ToggleSwitch({
       aria-checked={checked}
       aria-label={ariaLabel}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex shrink-0 cursor-pointer items-center rounded-full transition-all duration-200 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#151822] ${trackClass} ${
+      className={`relative inline-flex shrink-0 cursor-pointer items-center rounded-full transition-all duration-200 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#151822] ${trackClass} ${
         checked
           ? 'bg-[#3B82F6] shadow-[0_0_12px_rgba(59,130,246,0.35)]'
-          : 'bg-white/[0.12] hover:bg-white/[0.18]'
+          : 'bg-slate-900/[0.13] hover:bg-slate-900/[0.19] dark:bg-white/[0.12] dark:hover:bg-white/[0.18]'
       }`}
     >
       <span

@@ -33,23 +33,23 @@ function CustomTooltip({ active, payload }: CustomTooltipProps) {
   const download = payload.find((p) => p.dataKey === 'download')?.value ?? 0;
 
   return (
-    <div className="rounded-xl border border-white/[0.08] bg-[#10131C]/95 px-3.5 py-2.5 shadow-xl backdrop-blur-md">
+    <div className="rounded-xl border border-slate-900/[0.09] bg-white/95 px-3.5 py-2.5 shadow-xl backdrop-blur-md dark:border-white/[0.08] dark:bg-[#10131C]/95">
       <div className="flex flex-col gap-1.5 text-xs">
         <div className="flex items-center justify-between gap-5">
-          <span className="flex items-center gap-1.5 text-[#8B92A5]">
+          <span className="flex items-center gap-1.5 text-slate-500 dark:text-[#8B92A5]">
             <span className="h-2 w-2 rounded-full bg-[#2DD4BF]" />
             上傳
           </span>
-          <span className="tabular-nums font-semibold text-white">
+          <span className="tabular-nums font-semibold text-slate-900 dark:text-white">
             {upload.toFixed(1)} KB/s
           </span>
         </div>
         <div className="flex items-center justify-between gap-5">
-          <span className="flex items-center gap-1.5 text-[#8B92A5]">
+          <span className="flex items-center gap-1.5 text-slate-500 dark:text-[#8B92A5]">
             <span className="h-2 w-2 rounded-full bg-[#3B82F6]" />
             下載
           </span>
-          <span className="tabular-nums font-semibold text-white">
+          <span className="tabular-nums font-semibold text-slate-900 dark:text-white">
             {download.toFixed(1)} KB/s
           </span>
         </div>
@@ -86,7 +86,7 @@ export function TrafficTrendChart({ data, isPaused }: TrafficTrendChartProps) {
           <Tooltip
             content={<CustomTooltip />}
             cursor={{
-              stroke: 'rgba(255,255,255,0.1)',
+              stroke: 'var(--tooltip-cursor)',
               strokeWidth: 1,
               strokeDasharray: '4 4',
             }}
