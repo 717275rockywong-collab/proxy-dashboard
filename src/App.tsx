@@ -1096,13 +1096,13 @@ export function App() {
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               {[
                 ['Late-Window 進場時間', 'T ∈ [16s, 90s]（≤15s 禁開倉）'],
-                ['目標賣一價區間', '$0.80 – $0.94'],
-                ['Student-t 自由度', 'ν = 4.0（範圍 3–5）'],
-                ['EWMA 波動率衰減 λ', '0.94（範圍 0.90–0.97）'],
-                ['基準安全邊際 Base_Edge', '2.50%（只許自動上調）'],
-                ['分數凱利 / 單場上限', '0.20 × f*，硬鎖 ≤ 4.0% 本金'],
+                ['目標賣一價區間', '$0.15 – $0.94（TWAP60 價值區）'],
+                ['Student-t 自由度', 'ν = 5.0（範圍 3–5）'],
+                ['EWMA 波動率混合', 'λ = 0.96（30% 快 + 70% 10m）'],
+                ['基準安全邊際 Base_Edge', '3.00%（扣費與滑點後淨 EV）'],
+                ['分數凱利 / 分層上限', '0.18 × f*（價值 2% / 高勝率 4%）'],
                 ['擬真執行延遲', '隨機 150 – 250 ms + Book Walking'],
-                ['Hard Watchdog 熔斷', '日回撤 ≥ 2.5% 或連虧 ≥ 3 輪'],
+                ['Hard Watchdog 熔斷', '日回撤 ≥ 3.5% 或連虧 ≥ 5 輪'],
               ].map(([k, v]) => (
                 <div key={k} className="bento-card flex items-center justify-between p-5">
                   <span className="text-[13.5px] text-slate-500 dark:text-[#8B92A5]">{k}</span>
