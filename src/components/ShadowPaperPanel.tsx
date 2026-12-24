@@ -49,15 +49,38 @@ interface BucketSnapshot {
   adverse_count: number;
 }
 
+interface EvalTelemetry {
+  eval_ts: number;
+  window_id: string;
+  time_remaining_s: number;
+  spot_usd: number;
+  basis_bn_cb: number;
+  strike_k: number;
+  mu_twap: number;
+  t_eff_s: number;
+  sigma_eff: number;
+  vol_quantile: number;
+  up_p_fair: number;
+  up_best_ask: number | null;
+  up_ev: number | null;
+  dn_p_fair: number;
+  dn_best_ask: number | null;
+  dn_ev: number | null;
+  status_reason: string;
+}
+
 interface PaperPayload {
   mode: string;
+  strategy_version?: string;
   uptime_secs: number;
   initial_bankroll: number;
   calibration_version: string;
   spot_mid: number;
   spot_spread: number;
+  basis_bn_cb?: number | null;
   sigma_ewma: number;
   vol_quantile: number;
+  last_eval?: EvalTelemetry | null;
   feed_health: {
     binance_ok: boolean;
     coinbase_ok: boolean;
@@ -215,12 +238,15 @@ export function ShadowPaperPanel() {
           {/* Live Status Strip */}
           <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
             <div className="bento-card p-4">
-              <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">BTC 現貨中價</div>
+              <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">BTC/USD 中價</div>
               <div className="tabular-nums mt-1 text-[22px] font-bold text-slate-900 dark:text-white">
                 ${data.spot_mid > 0 ? data.spot_mid.toFixed(2) : '--'}
               </div>
               <div className="tabular-nums mt-0.5 text-[11px] text-slate-500 dark:text-[#8B92A5]">
                 價差 ${data.spot_spread.toFixed(2)}
+                {typeof data.basis_bn_cb === 'number'
+                  ? ` · 基差 ${data.basis_bn_cb >= 0 ? '+' : ''}${data.basis_bn_cb.toFixed(1)}`
+                  : ''}
               </div>
             </div>
 
@@ -262,15 +288,64 @@ export function ShadowPaperPanel() {
             </div>
 
             <div className="bento-card p-4">
-              <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">校準模型版本</div>
+              <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
+                {data.strategy_version || data.calibration_version}
+              </div>
               <div className="mt-1 truncate text-[15px] font-bold text-slate-900 dark:text-white">
                 {data.calibration_version}
               </div>
               <div className="tabular-nums mt-1 text-[11px] text-slate-500 dark:text-[#8B92A5]">
-                EWMA σ {(data.sigma_ewma * 100).toFixed(4)}%
+                σ {(data.sigma_ewma * 100).toFixed(4)}% · 分位{' '}
+                {(data.vol_quantile * 100).toFixed(0)}%
               </div>
             </div>
           </div>
+
+          {/* Live TWAP60 Evaluation Telemetry */}
+          {data.last_eval && (
+            <div className="bento-card flex flex-col gap-2 p-4 text-[12.5px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  即時評估診斷 · {data.last_eval.window_id}
+                </span>
+                <span className="tabular-nums rounded-full bg-[#3B82F6]/[0.12] px-2.5 py-0.5 text-[11.5px] font-medium text-[#2563EB] dark:text-[#60A5FA]">
+                  {data.last_eval.status_reason}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 tabular-nums text-slate-600 dark:text-[#CBD5E1] sm:grid-cols-4">
+                <div>
+                  <span className="text-slate-400 dark:text-[#8B92A5]">剩餘 / T_eff：</span>
+                  {data.last_eval.time_remaining_s.toFixed(0)}s / {data.last_eval.t_eff_s.toFixed(1)}s
+                </div>
+                <div>
+                  <span className="text-slate-400 dark:text-[#8B92A5]">基準 K：</span>$
+                  {data.last_eval.strike_k.toFixed(2)}
+                </div>
+                <div>
+                  <span className="text-slate-400 dark:text-[#8B92A5]">UP 模型/賣一/EV：</span>
+                  {(data.last_eval.up_p_fair * 100).toFixed(1)}% /{' '}
+                  {data.last_eval.up_best_ask != null
+                    ? `$${data.last_eval.up_best_ask.toFixed(2)}`
+                    : '--'}{' '}
+                  /{' '}
+                  {data.last_eval.up_ev != null
+                    ? `${(data.last_eval.up_ev * 100).toFixed(2)}%`
+                    : '--'}
+                </div>
+                <div>
+                  <span className="text-slate-400 dark:text-[#8B92A5]">DN 模型/賣一/EV：</span>
+                  {(data.last_eval.dn_p_fair * 100).toFixed(1)}% /{' '}
+                  {data.last_eval.dn_best_ask != null
+                    ? `$${data.last_eval.dn_best_ask.toFixed(2)}`
+                    : '--'}{' '}
+                  /{' '}
+                  {data.last_eval.dn_ev != null
+                    ? `${(data.last_eval.dn_ev * 100).toFixed(2)}%`
+                    : '--'}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* 4 Launch Gates */}
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
