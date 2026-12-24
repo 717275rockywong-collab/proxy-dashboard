@@ -21,11 +21,11 @@ const NAV_ITEMS: Array<{
   label: string;
   icon: typeof LayoutDashboard;
 }> = [
-  { id: 'dashboard', label: '儀表板', icon: LayoutDashboard },
-  { id: 'proxies', label: '代理', icon: Globe },
-  { id: 'config', label: '配置', icon: FileSliders },
-  { id: 'connections', label: '即時連線', icon: Activity },
-  { id: 'tools', label: '工具', icon: Wrench },
+  { id: 'dashboard', label: '總覽', icon: LayoutDashboard },
+  { id: 'connections', label: '影子帳本', icon: Activity },
+  { id: 'proxies', label: '策略桶', icon: Globe },
+  { id: 'config', label: '風控參數', icon: FileSliders },
+  { id: 'tools', label: '離線校準', icon: Wrench },
 ];
 
 export function Sidebar({

@@ -15,6 +15,9 @@ export interface TrafficPoint {
 interface TrafficTrendChartProps {
   data: TrafficPoint[];
   isPaused: boolean;
+  seriesALabel?: string;
+  seriesBLabel?: string;
+  unit?: string;
 }
 
 interface CustomTooltipProps {
@@ -23,14 +26,22 @@ interface CustomTooltipProps {
     dataKey?: string;
     value?: number;
   }>;
-  label?: string;
+  seriesALabel?: string;
+  seriesBLabel?: string;
+  unit?: string;
 }
 
-function CustomTooltip({ active, payload }: CustomTooltipProps) {
+function CustomTooltip({
+  active,
+  payload,
+  seriesALabel = '看漲 (UP)',
+  seriesBLabel = '看跌 (DOWN)',
+  unit = '%',
+}: CustomTooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
 
-  const upload = payload.find((p) => p.dataKey === 'upload')?.value ?? 0;
-  const download = payload.find((p) => p.dataKey === 'download')?.value ?? 0;
+  const aVal = payload.find((p) => p.dataKey === 'upload')?.value ?? 0;
+  const bVal = payload.find((p) => p.dataKey === 'download')?.value ?? 0;
 
   return (
     <div className="rounded-xl border border-slate-900/[0.09] bg-white/95 px-3.5 py-2.5 shadow-xl backdrop-blur-md dark:border-white/[0.08] dark:bg-[#10131C]/95">
@@ -38,19 +49,21 @@ function CustomTooltip({ active, payload }: CustomTooltipProps) {
         <div className="flex items-center justify-between gap-5">
           <span className="flex items-center gap-1.5 text-slate-500 dark:text-[#8B92A5]">
             <span className="h-2 w-2 rounded-full bg-[#2DD4BF]" />
-            上傳
+            {seriesALabel}
           </span>
           <span className="tabular-nums font-semibold text-slate-900 dark:text-white">
-            {upload.toFixed(1)} KB/s
+            {aVal.toFixed(1)}
+            {unit}
           </span>
         </div>
         <div className="flex items-center justify-between gap-5">
           <span className="flex items-center gap-1.5 text-slate-500 dark:text-[#8B92A5]">
             <span className="h-2 w-2 rounded-full bg-[#3B82F6]" />
-            下載
+            {seriesBLabel}
           </span>
           <span className="tabular-nums font-semibold text-slate-900 dark:text-white">
-            {download.toFixed(1)} KB/s
+            {bVal.toFixed(1)}
+            {unit}
           </span>
         </div>
       </div>
@@ -58,7 +71,13 @@ function CustomTooltip({ active, payload }: CustomTooltipProps) {
   );
 }
 
-export function TrafficTrendChart({ data, isPaused }: TrafficTrendChartProps) {
+export function TrafficTrendChart({
+  data,
+  isPaused,
+  seriesALabel = '看漲 (UP)',
+  seriesBLabel = '看跌 (DOWN)',
+  unit = '%',
+}: TrafficTrendChartProps) {
   return (
     <div
       className={`h-[160px] w-full transition-opacity duration-300 lg:h-[190px] ${
@@ -82,9 +101,15 @@ export function TrafficTrendChart({ data, isPaused }: TrafficTrendChartProps) {
               <stop offset="100%" stopColor="#3B82F6" stopOpacity={0} />
             </linearGradient>
           </defs>
-          <YAxis hide domain={[0, 'dataMax + 14']} />
+          <YAxis hide domain={['dataMin - 6', 'dataMax + 6']} />
           <Tooltip
-            content={<CustomTooltip />}
+            content={
+              <CustomTooltip
+                seriesALabel={seriesALabel}
+                seriesBLabel={seriesBLabel}
+                unit={unit}
+              />
+            }
             cursor={{
               stroke: 'var(--tooltip-cursor)',
               strokeWidth: 1,
