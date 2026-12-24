@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  Activity,
   ArrowDown,
   ArrowUp,
   Check,
@@ -22,6 +21,7 @@ import {
 } from 'lucide-react';
 import { Sidebar, type NavTabId } from './components/Sidebar';
 import { MobileTabBar } from './components/MobileTabBar';
+import { ShadowPaperPanel } from './components/ShadowPaperPanel';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { SparklineChart } from './components/SparklineChart';
 import { WavyProgressBar } from './components/WavyProgressBar';
@@ -94,7 +94,7 @@ const TAB_TITLES: Record<NavTabId, string> = {
   dashboard: '儀表板',
   proxies: '代理',
   config: '配置',
-  connections: '即時連線',
+  connections: '影子交易 (/paper)',
   tools: '工具',
 };
 
@@ -945,14 +945,14 @@ export function App() {
                 </div>
               </section>
             </div>
+          ) : activeTab === 'connections' ? (
+            <ShadowPaperPanel />
           ) : (
             /* Lightweight Placeholder Sub-Views for secondary tabs */
             <div className="bento-card flex min-h-[420px] flex-col items-center justify-center gap-4 p-10 text-center">
               <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#3B82F6]/[0.12] text-[#3B82F6]">
                 {activeTab === 'proxies' ? (
                   <Globe className="h-7 w-7" />
-                ) : activeTab === 'connections' ? (
-                  <Activity className="h-7 w-7" />
                 ) : (
                   <Layers className="h-7 w-7" />
                 )}
@@ -962,7 +962,7 @@ export function App() {
                   {TAB_TITLES[activeTab]}頁面
                 </h2>
                 <p className="text-[13.5px] leading-relaxed text-slate-500 dark:text-[#8B92A5]">
-                  此區塊為導覽預覽，目前核心即時監控面板已完整實作於「儀表板」分頁中。
+                  此區塊為導覽預覽，目前核心即時監控面板已實作於「儀表板」與「即時連線（/paper）」分頁中。
                 </p>
               </div>
               <button
