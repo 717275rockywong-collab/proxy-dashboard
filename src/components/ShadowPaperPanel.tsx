@@ -112,9 +112,9 @@ export function ShadowPaperPanel() {
       const json: PaperPayload = await res.json();
       setData(json);
       setError(null);
-    } catch (err) {
+      } catch (err) {
       setError(
-        err instanceof Error ? err.message : '無法連線至 Railway 後端'
+        err instanceof Error ? err.message : '無法連線至 Fly.io 後端'
       );
     } finally {
       setLoading(false);
@@ -149,7 +149,7 @@ export function ShadowPaperPanel() {
           </span>
           <div>
             <div className="text-[14px] font-semibold text-slate-900 dark:text-white">
-              Railway Rust 影子引擎連線
+              Fly.io Rust 影子引擎連線
             </div>
             <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
               唯讀隔離模式（SHADOW_READ_ONLY），僅讀取 /paper.json
@@ -162,7 +162,7 @@ export function ShadowPaperPanel() {
             type="url"
             value={draftUrl}
             onChange={(e) => setDraftUrl(e.target.value)}
-            placeholder="https://your-service.up.railway.app"
+            placeholder="https://pm-btc5m-shadow.fly.dev"
             className="h-9 min-w-0 flex-1 rounded-xl border border-slate-900/[0.1] bg-slate-50 px-3 text-[12.5px] text-slate-900 placeholder:text-slate-400 focus:border-[#3B82F6] focus:outline-none dark:border-white/[0.1] dark:bg-[#0B0D13] dark:text-white sm:w-[270px]"
           />
           <button
@@ -191,10 +191,10 @@ export function ShadowPaperPanel() {
         <div className="bento-card flex flex-col items-center justify-center gap-2 p-10 text-center">
           <Activity className="h-8 w-8 text-[#3B82F6]" />
           <div className="text-[15px] font-semibold text-slate-900 dark:text-white">
-            尚未設定 Railway 後端網址
+            尚未設定 Fly.io 後端網址
           </div>
           <p className="max-w-md text-[13px] text-slate-500 dark:text-[#8B92A5]">
-            請將 pm-btc5m-shadow 部署至 Railway 後，於上方貼上服務網址（或設定環境變數
+            請將 pm-btc5m-shadow 部署至 Fly.io 後，於上方貼上服務網址（或設定環境變數
             <code className="mx-1 rounded bg-slate-900/[0.06] px-1.5 py-0.5 text-[12px] dark:bg-white/[0.08]">
               VITE_SHADOW_API_URL
             </code>
@@ -206,7 +206,7 @@ export function ShadowPaperPanel() {
       {error && apiBase && (
         <div className="bento-card flex items-center gap-3 border-amber-500/30 p-4 text-[13px] text-amber-600 dark:text-amber-400">
           <AlertTriangle className="h-5 w-5 shrink-0" />
-          <span>連線失敗（{error}），請確認 Railway 服務已啟動且允許 CORS。</span>
+          <span>連線失敗（{error}），請確認 Fly.io 服務已啟動且允許 CORS。</span>
         </div>
       )}
 
