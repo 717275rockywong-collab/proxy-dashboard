@@ -202,6 +202,20 @@ function getEvalStatusMeta(reason: string): { hint: string; className: string } 
         'bg-rose-500/[0.14] text-rose-600 ring-1 ring-rose-500/25 dark:text-rose-300',
     };
   }
+  if (reason.includes('ASK_CRASHING_2S')) {
+    return {
+      hint: '2 秒內盤口急跌，防接飛刀攔截',
+      className:
+        'bg-rose-500/[0.14] text-rose-600 ring-1 ring-rose-500/25 dark:text-rose-300',
+    };
+  }
+  if (reason.includes('DIVERGENCE')) {
+    return {
+      hint: '模型與盤口極端背離，Fail-Closed 跳過',
+      className:
+        'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300',
+    };
+  }
   if (reason.startsWith('STRIKE_K_UNVERIFIED')) {
     return {
       hint: '開盤基準價屬 Fallback，Fail-Closed 跳過',
@@ -350,15 +364,15 @@ export function ShadowPaperPanel({
           {data?.strategy_version && (
             <span
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                data.strategy_version.includes('v5') || data.strategy_version.includes('v4')
+                data.strategy_version.includes('v6')
                   ? 'bg-[#10B981]/[0.14] text-[#059669] ring-1 ring-[#10B981]/25 dark:text-[#34D399]'
                   : 'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300'
               }`}
             >
-              {data.strategy_version.includes('v5')
-                ? `後端已升至 v5${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
-                : data.strategy_version.includes('v4')
-                  ? '後端運行 v4（待升 v5）'
+              {data.strategy_version.includes('v6')
+                ? `後端已升至 v6${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                : data.strategy_version.includes('v5')
+                  ? '後端運行 v5（待升 v6）'
                   : `後端舊版 (${data.strategy_version})`}
             </span>
           )}
