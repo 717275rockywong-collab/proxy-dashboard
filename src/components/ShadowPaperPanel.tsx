@@ -181,7 +181,7 @@ function getAttributionMeta(attr?: string | null): { label: string; className: s
   }
   if (attr === 'ADVERSE_SELECTION') {
     return {
-      label: 'ADVERSE_SELECTION（罰 -0.25）',
+      label: 'ADVERSE_SELECTION（罰 -0.20）',
       className: 'text-rose-500 dark:text-rose-400 font-medium',
     };
   }
@@ -329,14 +329,16 @@ export function ShadowPaperPanel({
           {data?.strategy_version && (
             <span
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                data.strategy_version.includes('v4')
+                data.strategy_version.includes('v5') || data.strategy_version.includes('v4')
                   ? 'bg-[#10B981]/[0.14] text-[#059669] ring-1 ring-[#10B981]/25 dark:text-[#34D399]'
                   : 'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300'
               }`}
             >
-              {data.strategy_version.includes('v4')
-                ? '後端已升至 v4'
-                : `後端舊版 (${data.strategy_version})`}
+              {data.strategy_version.includes('v5')
+                ? `後端已升至 v5${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                : data.strategy_version.includes('v4')
+                  ? '後端運行 v4（待升 v5）'
+                  : `後端舊版 (${data.strategy_version})`}
             </span>
           )}
         </div>

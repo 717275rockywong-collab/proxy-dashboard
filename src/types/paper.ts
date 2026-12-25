@@ -94,6 +94,7 @@ export interface WindowSummary {
 export interface PaperPayload {
   mode?: string;
   strategy_version?: string;
+  ledger_epoch?: string;
   uptime_secs?: number;
   initial_bankroll?: number;
   calibration_version?: string;

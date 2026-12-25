@@ -333,6 +333,8 @@ export function App() {
       ? liveData.watchdog.daily_peak_bankroll
       : null;
   const backendVersion = liveData?.strategy_version ?? null;
+  const backendEpoch = liveData?.ledger_epoch ?? null;
+  const isBackendV5 = Boolean(backendVersion?.includes('v5'));
   const isBackendV4 = Boolean(backendVersion?.includes('v4'));
   const evalReason = liveData?.last_eval?.status_reason ?? '';
   const activeGuardAlert = evalReason.startsWith('VOL_SHOCK_PAUSE')
@@ -551,17 +553,23 @@ export function App() {
                             className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
                               !backendVersion
                                 ? 'border-slate-900/[0.06] bg-slate-900/[0.04] text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]'
-                                : isBackendV4
+                                : isBackendV5 || isBackendV4
                                   ? 'border-[#10B981]/25 bg-[#10B981]/[0.12] text-[#059669] dark:text-[#34D399]'
                                   : 'border-amber-500/25 bg-amber-500/[0.12] text-amber-700 dark:text-amber-300'
                             }`}
-                            title={backendVersion || '尚未連線後端（顯示 v4 基準）'}
+                            title={
+                              backendVersion
+                                ? `${backendVersion}${backendEpoch ? ` (${backendEpoch})` : ''}`
+                                : '尚未連線後端（顯示 v5 基準）'
+                            }
                           >
                             {!backendVersion
-                              ? 'v4 基準'
-                              : isBackendV4
-                                ? 'v4 策略'
-                                : '舊版後端'}
+                              ? 'v5 基準'
+                              : isBackendV5
+                                ? 'v5 策略'
+                                : isBackendV4
+                                  ? 'v4 策略（待升 v5）'
+                                  : '舊版後端'}
                           </span>
                           <span className="rounded-md border border-slate-900/[0.06] bg-slate-900/[0.04] px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]">
                             唯讀影子
@@ -748,7 +756,7 @@ export function App() {
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10.5px] text-slate-500 dark:text-[#8B92A5]">
                     <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">CLOB WS+REST</span>
                     <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">方差對齊 Student-t</span>
-                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">市場先驗 α=0.70</span>
+                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">市場先驗 α=0.60</span>
                     <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">波動驟升暫停</span>
                   </div>
                 </div>
@@ -1310,32 +1318,32 @@ export function App() {
             <div className="flex flex-col gap-4">
               <div className="bento-card flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 text-[13px] text-slate-500 dark:text-[#8B92A5]">
                 <span>
-                  以下參數對應 <strong className="font-semibold text-slate-900 dark:text-white">方案 C（主帳本 · v4 預設基準）</strong>；方案 B 僅為無軟封禁／熔斷嘅對照帳本。
+                  以下參數對應 <strong className="font-semibold text-slate-900 dark:text-white">方案 C（主帳本 · v5 預設基準）</strong>；方案 B 僅為無軟封禁／熔斷嘅對照帳本。
                 </span>
                 <span
                   className={`rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold ${
                     !backendVersion
                       ? 'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-[#CBD5E1]'
-                      : isBackendV4
+                      : isBackendV5
                         ? 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]'
                         : 'bg-amber-500/[0.15] text-amber-700 dark:text-amber-300'
                   }`}
                 >
                   {!backendVersion
-                    ? '未連線（顯示 v4 預設）'
-                    : isBackendV4
-                      ? `已同步：${backendVersion}`
-                      : `目前後端為 ${backendVersion}（重啟後生效 v4）`}
+                    ? '未連線（顯示 v5 預設）'
+                    : isBackendV5
+                      ? `已同步：${backendVersion}${backendEpoch ? ` · ${backendEpoch}` : ''}`
+                      : `目前後端為 ${backendVersion}（重啟後生效 v5）`}
                 </span>
               </div>
 
               {[
                 {
-                  title: '定價與波動率模型（v4）',
+                  title: '定價與波動率模型（v5）',
                   items: [
                     ['Student-t 肥尾修正', 'ν = 5.0 · 方差對齊 √(ν/(ν-2))'],
                     ['TWAP60 區間統一', '統一 60 整數秒 [end-59, end]'],
-                    ['預言機誤差下限', 'max($4.5, 2.0 bps) + 即時基差漂移'],
+                    ['預言機誤差下限', 'max($4.5, 1.2 bps) + 即時基差漂移'],
                     ['開盤基準價 K 保護', 'REQUIRE_EXACT_STRIKE = true（禁 fallback）'],
                     ['不對稱波動率混合', 'max(30/70 混合, λ_fast=0.82 快 EMA)'],
                     ['波動驟升保護', 'VOL_SHOCK_RATIO > 2.2× 暫停開倉'],
@@ -1345,22 +1353,22 @@ export function App() {
                   title: '進場過濾與市場先驗',
                   items: [
                     ['Late-Window 進場時間', 'T ∈ [16s, 90s]（≤15s 禁開倉）'],
-                    ['目標賣一價區間', '$0.15 – $0.94（TWAP60 價值區）'],
-                    ['市場先驗收縮 α', '0.70 × 模型 + 0.30 × 盤口中價（spread ≤ 0.12）'],
-                    ['分價位最小安全邊際', '<$0.50: 4.50% / ≥$0.50: 3.00%'],
-                    ['分數凱利 / 分層上限', '0.18 × f*（<$0.70: 2% / ≥$0.70: 4%）'],
+                    ['目標賣一價區間', '$0.55 – $0.94（已剔除低價冷門段）'],
+                    ['市場先驗收縮 α', '0.60 × 模型 + 0.40 × 盤口中價（spread ≤ 0.12）'],
+                    ['分價位最小安全邊際', '<$0.65: 4.50% / ≥$0.65: 3.00%'],
+                    ['分數凱利 / 分層上限', '0.15 × f*（<$0.70: 1% / ≥$0.70: 2%）'],
                     ['同窗對沖鎖 / 錯過冷卻', '單窗限單邊 · 滑點錯過後 5s 重評'],
                   ],
                 },
                 {
-                  title: '撮合、歸因與風控護欄',
+                  title: '撮合、歸因、護欄與帳本紀元',
                   items: [
                     ['Polymarket 盤口源', 'CLOB 唯讀 WebSocket + REST Fallback'],
                     ['延遲撮合與重算', '150–250ms 後重算 p_true · 須 ≥ min_fill_edge'],
-                    ['逆向選擇歸因閾值', '波動率縮放（1.3σ·√dt）+ 可變現 best_bid'],
+                    ['Bandit 獎懲權重', '逆向 -0.20 / 潔淨勝單 +0.10（防長鎖）'],
                     ['贏單保護', 'WIN_WITH_ADVERSE 標記但不扣減 W_k'],
-                    ['Hard Watchdog 熔斷', '當日峰值回撤 ≥ 3.5% 或連虧 ≥ 5 輪'],
-                    ['軟封禁狀態區分', '獨立紀錄 BLOCKED_SOFT_BAN（不混滑點）'],
+                    ['Hard Watchdog 熔斷', '當日峰值回撤 ≥ 3.5% 或連虧 ≥ 4 輪'],
+                    ['帳本重置紀元', backendEpoch ? `LEDGER_EPOCH = ${backendEpoch}` : 'LEDGER_EPOCH = v5-20261225（自動封存舊庫）'],
                   ],
                 },
               ].map((group) => (
@@ -1392,7 +1400,7 @@ export function App() {
                     <div className="bento-card flex flex-col gap-3 p-6">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <h2 className="text-[16px] font-semibold text-slate-900 dark:text-white">
-                          Python 離線 Walk-Forward 校準指令（v4）
+                          Python 離線 Walk-Forward 校準指令（v5）
                         </h2>
                         <button
                           type="button"
