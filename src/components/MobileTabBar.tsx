@@ -19,7 +19,7 @@ const MOBILE_NAV_ITEMS: Array<{
 }> = [
   { id: 'dashboard', label: '總覽', icon: LayoutDashboard },
   { id: 'connections', label: '帳本', icon: Activity },
-  { id: 'proxies', label: '策略桶', icon: Globe },
+  { id: 'proxies', label: '狀態桶', icon: Globe },
   { id: 'config', label: '風控', icon: FileSliders },
   { id: 'tools', label: '校準', icon: Wrench },
 ];

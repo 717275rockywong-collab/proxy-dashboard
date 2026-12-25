@@ -1,165 +1,175 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  GitCompareArrows,
   Link2,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
+import type { PaperPayload, RecentTradeRow } from '../types/paper';
 
-interface GateStatus {
-  id: string;
-  label: string;
-  current_display: string;
-  target_display: string;
-  passed: boolean;
+export interface ShadowPaperPanelProps {
+  apiBase: string;
+  data: PaperPayload | null;
+  error: string | null;
+  loading: boolean;
+  liveSync: boolean;
+  lastUpdatedTs: number | null;
+  onSaveApiBase: (url: string) => void;
+  onRefresh: () => void;
+  onToggleLiveSync: (enabled: boolean) => void;
 }
 
-interface LedgerMetrics {
-  ledger_type: string;
-  bankroll: number;
-  net_pnl: number;
-  max_drawdown_usd: number;
-  total_signals: number;
-  filled_trades: number;
-  settled_trades: number;
-  skipped_trades: number;
-  blocked_by_bandit: number;
-  skip_rate_pct: number;
-  actual_win_rate_pct: number;
-  avg_pred_prob_pct: number;
-  calibration_error_pct: number;
-  adverse_selection_count: number;
-  adverse_selection_rate_pct: number;
-}
-
-interface BucketSnapshot {
-  bucket_id: string;
-  vol_regime: string;
-  time_regime: string;
-  w_k: number;
-  state: 'ALLOW' | 'THROTTLE' | 'SOFT_BAN';
-  min_edge_k: number;
-  sample_count: number;
-  probe_count: number;
-  consecutive_pos_probes: number;
-  adverse_count: number;
-}
-
-interface EvalTelemetry {
-  eval_ts: number;
+interface TradeSignalGroup {
+  key: string;
   window_id: string;
-  time_remaining_s: number;
-  spot_usd: number;
-  basis_bn_cb: number;
-  strike_k: number;
-  mu_twap: number;
-  t_eff_s: number;
-  sigma_eff: number;
-  vol_quantile: number;
-  up_p_fair: number;
-  up_best_ask: number | null;
-  up_ev: number | null;
-  dn_p_fair: number;
-  dn_best_ask: number | null;
-  dn_ev: number | null;
-  status_reason: string;
+  direction: string;
+  bucket_id: string;
+  signal_ts: number;
+  rows: RecentTradeRow[];
+  hasPlanC: boolean;
+  hasPlanB: boolean;
+  hasProbe: boolean;
 }
 
-interface PaperPayload {
-  mode: string;
-  strategy_version?: string;
-  uptime_secs: number;
-  initial_bankroll: number;
-  calibration_version: string;
-  spot_mid: number;
-  spot_spread: number;
-  basis_bn_cb?: number | null;
-  sigma_ewma: number;
-  vol_quantile: number;
-  last_eval?: EvalTelemetry | null;
-  feed_health: {
-    binance_ok: boolean;
-    coinbase_ok: boolean;
-    polymarket_ok: boolean;
-    all_healthy: boolean;
-    status: string;
-  };
-  watchdog: {
-    kill_switch_active: boolean;
-    trigger_reason: string | null;
-    daily_drawdown_pct: number;
-    consecutive_losses: number;
-  };
-  gates: GateStatus[];
-  all_gates_passed: boolean;
-  plan_c: LedgerMetrics;
-  plan_b: LedgerMetrics;
-  buckets: BucketSnapshot[];
-}
+const LEDGER_ORDER: Record<string, number> = {
+  plan_c: 0,
+  plan_b: 1,
+  probe: 2,
+};
 
-const DEFAULT_API = (
-  import.meta.env.VITE_SHADOW_API_URL || ''
-).replace(/\/+$/, '');
+const LEDGER_META: Record<string, { label: string; className: string }> = {
+  plan_c: {
+    label: '方案 C · 主帳本',
+    className:
+      'bg-[#3B82F6]/[0.14] text-[#2563EB] ring-1 ring-[#3B82F6]/25 dark:bg-[#3B82F6]/[0.18] dark:text-[#60A5FA] dark:ring-[#3B82F6]/30',
+  },
+  plan_b: {
+    label: '方案 B · 對照帳本',
+    className:
+      'bg-slate-900/[0.06] text-slate-600 ring-1 ring-slate-900/10 dark:bg-white/[0.07] dark:text-[#CBD5E1] dark:ring-white/10',
+  },
+  probe: {
+    label: '純探針 · 攔截追蹤',
+    className:
+      'bg-amber-500/[0.14] text-amber-700 ring-1 ring-amber-500/25 dark:bg-amber-500/[0.14] dark:text-amber-300 dark:ring-amber-500/25',
+  },
+};
 
-function loadApiBase(): string {
-  try {
-    const saved = window.localStorage.getItem('shadow_api_url');
-    if (saved) return saved.replace(/\/+$/, '');
-  } catch {
-    // ignore
+function groupTradesBySignal(rows: RecentTradeRow[]): TradeSignalGroup[] {
+  const sorted = [...rows].sort((a, b) => b.signal_ts - a.signal_ts);
+  const groups: TradeSignalGroup[] = [];
+
+  for (const row of sorted) {
+    const existing = groups.find(
+      (g) =>
+        g.window_id === row.window_id &&
+        g.direction === row.direction &&
+        Math.abs(g.signal_ts - row.signal_ts) < 0.5
+    );
+    if (existing) {
+      existing.rows.push(row);
+      existing.signal_ts = Math.max(existing.signal_ts, row.signal_ts);
+    } else {
+      groups.push({
+        key: `${row.window_id}-${row.direction}-${Math.round(row.signal_ts * 1000)}`,
+        window_id: row.window_id,
+        direction: row.direction,
+        bucket_id: row.bucket_id,
+        signal_ts: row.signal_ts,
+        rows: [row],
+        hasPlanC: false,
+        hasPlanB: false,
+        hasProbe: false,
+      });
+    }
   }
-  return DEFAULT_API;
+
+  for (const g of groups) {
+    g.rows.sort(
+      (a, b) => (LEDGER_ORDER[a.ledger_type] ?? 9) - (LEDGER_ORDER[b.ledger_type] ?? 9)
+    );
+    g.hasPlanC = g.rows.some((r) => r.ledger_type === 'plan_c');
+    g.hasPlanB = g.rows.some((r) => r.ledger_type === 'plan_b');
+    g.hasProbe = g.rows.some((r) => r.ledger_type === 'probe');
+  }
+
+  return groups;
 }
 
-export function ShadowPaperPanel() {
-  const [apiBase, setApiBase] = useState<string>(loadApiBase);
-  const [draftUrl, setDraftUrl] = useState<string>(loadApiBase);
-  const [data, setData] = useState<PaperPayload | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState<boolean>(false);
+function getGroupRelationLabel(group: TradeSignalGroup): string {
+  const distinctLedgers = new Set(group.rows.map((r) => r.ledger_type)).size;
+  if (group.hasPlanC && group.hasPlanB && group.hasProbe) {
+    return '同一筆模擬 · 三個帳本（方案 C／方案 B／純探針）';
+  }
+  if (group.hasPlanC && group.hasPlanB) {
+    return '同一筆模擬 · 兩個帳本（方案 C＋方案 B）';
+  }
+  if (group.hasPlanC && group.hasProbe) {
+    return '同一筆模擬 · 兩個帳本（方案 C＋純探針）';
+  }
+  if (group.hasPlanB && group.hasProbe) {
+    return '同一筆模擬 · 兩個帳本（方案 B＋純探針）';
+  }
+  if (distinctLedgers === 1 && group.rows[0]) {
+    if (group.rows[0].ledger_type === 'plan_c') return '方案 C 主帳本';
+    if (group.rows[0].ledger_type === 'plan_b') return '方案 B 對照帳本';
+    if (group.rows[0].ledger_type === 'probe') return '純探針紀錄';
+  }
+  return `同一筆模擬 · ${group.rows.length} 筆紀錄`;
+}
 
-  const fetchSnapshot = async (base: string) => {
-    if (!base) {
-      setData(null);
-      setError(null);
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await fetch(`${base}/paper.json`, { cache: 'no-store' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json: PaperPayload = await res.json();
-      setData(json);
-      setError(null);
-      } catch (err) {
-      setError(
-        err instanceof Error ? err.message : '無法連線至 Fly.io 後端'
-      );
-    } finally {
-      setLoading(false);
-    }
-  };
+function formatSignalTime(ts: number): string {
+  if (!Number.isFinite(ts) || ts <= 0) return '--';
+  return new Date(ts * 1000).toLocaleString('zh-Hant', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+}
+
+function getFillBadgeClass(status: string): string {
+  if (status === 'FILLED') {
+    return 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]';
+  }
+  if (status.includes('MISSED') || status.includes('SKIP')) {
+    return 'bg-amber-500/[0.15] text-amber-700 dark:text-amber-300';
+  }
+  return 'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-[#CBD5E1]';
+}
+
+export function ShadowPaperPanel({
+  apiBase,
+  data,
+  error,
+  loading,
+  liveSync,
+  lastUpdatedTs,
+  onSaveApiBase,
+  onRefresh,
+  onToggleLiveSync,
+}: ShadowPaperPanelProps) {
+  const [draftUrl, setDraftUrl] = useState<string>(apiBase);
 
   useEffect(() => {
-    fetchSnapshot(apiBase);
-    if (!apiBase) return;
-    const id = window.setInterval(() => fetchSnapshot(apiBase), 3000);
-    return () => window.clearInterval(id);
+    setDraftUrl(apiBase);
   }, [apiBase]);
+
+  const tradeGroups = useMemo(
+    () => groupTradesBySignal(data?.recent_trades ?? []),
+    [data?.recent_trades]
+  );
 
   const handleSaveUrl = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = draftUrl.trim().replace(/\/+$/, '');
-    setApiBase(cleaned);
-    try {
-      window.localStorage.setItem('shadow_api_url', cleaned);
-    } catch {
-      // ignore
-    }
+    onSaveApiBase(draftUrl.trim().replace(/\/+$/, ''));
   };
 
   return (
@@ -172,10 +182,13 @@ export function ShadowPaperPanel() {
           </span>
           <div>
             <div className="text-[14px] font-semibold text-slate-900 dark:text-white">
-              Fly.io Rust 影子引擎連線
+              影子引擎後端連線
             </div>
             <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
               唯讀隔離模式（SHADOW_READ_ONLY），僅讀取 /paper.json
+              {lastUpdatedTs
+                ? ` · 上次同步 ${new Date(lastUpdatedTs).toLocaleTimeString('zh-Hant', { hour12: false })}`
+                : ''}
             </div>
           </div>
         </div>
@@ -185,7 +198,7 @@ export function ShadowPaperPanel() {
             type="url"
             value={draftUrl}
             onChange={(e) => setDraftUrl(e.target.value)}
-            placeholder="https://pm-btc5m-shadow.fly.dev"
+            placeholder="https://your-shadow-backend.example"
             className="h-9 min-w-0 flex-1 rounded-xl border border-slate-900/[0.1] bg-slate-50 px-3 text-[12.5px] text-slate-900 placeholder:text-slate-400 focus:border-[#3B82F6] focus:outline-none dark:border-white/[0.1] dark:bg-[#0B0D13] dark:text-white sm:w-[270px]"
           />
           <button
@@ -197,7 +210,7 @@ export function ShadowPaperPanel() {
           {apiBase && (
             <button
               type="button"
-              onClick={() => fetchSnapshot(apiBase)}
+              onClick={onRefresh}
               aria-label="重新整理"
               className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-slate-900/[0.08] text-slate-500 transition-colors hover:bg-slate-900/[0.05] dark:border-white/[0.08] dark:text-[#8B92A5] dark:hover:bg-white/[0.06]"
             >
@@ -209,27 +222,59 @@ export function ShadowPaperPanel() {
         </form>
       </div>
 
-      {/* Empty or Error state */}
+      {/* Engine Architecture Notice */}
+      <div className="bento-card flex flex-wrap items-center justify-between gap-2.5 border-[#3B82F6]/20 px-4 py-3 text-[12.5px]">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#3B82F6] px-2.5 py-0.5 text-[11.5px] font-semibold text-white">
+            <span className="h-1.5 w-1.5 rounded-full bg-white" />
+            目前運行：方案 C（主帳本）
+          </span>
+          <span className="rounded-full border border-slate-900/[0.08] bg-slate-900/[0.04] px-2.5 py-0.5 text-[11.5px] text-slate-600 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-[#CBD5E1]">
+            方案 B：對照帳本
+          </span>
+          <span className="rounded-full border border-amber-500/20 bg-amber-500/[0.1] px-2.5 py-0.5 text-[11.5px] text-amber-700 dark:text-amber-300">
+            純探針：僅訊號被攔截時記錄
+          </span>
+        </div>
+        <span className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
+          全部屬於同一個影子引擎，唔係多套獨立策略。
+        </span>
+      </div>
+
+      {/* Empty, Paused, or Error state */}
       {!apiBase && (
         <div className="bento-card flex flex-col items-center justify-center gap-2 p-10 text-center">
           <Activity className="h-8 w-8 text-[#3B82F6]" />
           <div className="text-[15px] font-semibold text-slate-900 dark:text-white">
-            尚未設定 Fly.io 後端網址
+            尚未設定影子後端網址
           </div>
           <p className="max-w-md text-[13px] text-slate-500 dark:text-[#8B92A5]">
-            請將 pm-btc5m-shadow 部署至 Fly.io 後，於上方貼上服務網址（或設定環境變數
+            請於上方輸入影子後端網址（或設定環境變數
             <code className="mx-1 rounded bg-slate-900/[0.06] px-1.5 py-0.5 text-[12px] dark:bg-white/[0.08]">
               VITE_SHADOW_API_URL
             </code>
-            ）。
+            ），即可讀取即時 <code className="rounded bg-slate-900/[0.06] px-1.5 py-0.5 text-[12px] dark:bg-white/[0.08]">/paper.json</code> 數據。
           </p>
+        </div>
+      )}
+
+      {apiBase && !liveSync && !data && (
+        <div className="bento-card flex flex-wrap items-center justify-between gap-3 p-4 text-[13px] text-slate-600 dark:text-[#CBD5E1]">
+          <span>自動同步 /paper.json 已暫停，因此暫無即時帳本數據。</span>
+          <button
+            type="button"
+            onClick={() => onToggleLiveSync(true)}
+            className="cursor-pointer rounded-lg bg-[#3B82F6] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#4F90F8]"
+          >
+            恢復即時同步
+          </button>
         </div>
       )}
 
       {error && apiBase && (
         <div className="bento-card flex items-center gap-3 border-amber-500/30 p-4 text-[13px] text-amber-600 dark:text-amber-400">
           <AlertTriangle className="h-5 w-5 shrink-0" />
-          <span>連線失敗（{error}），請確認 Fly.io 服務已啟動且允許 CORS。</span>
+          <span>連線失敗（{error}），請確認影子後端服務已啟動且允許 CORS。</span>
         </div>
       )}
 
@@ -240,10 +285,10 @@ export function ShadowPaperPanel() {
             <div className="bento-card p-4">
               <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">BTC/USD 中價</div>
               <div className="tabular-nums mt-1 text-[22px] font-bold text-slate-900 dark:text-white">
-                ${data.spot_mid > 0 ? data.spot_mid.toFixed(2) : '--'}
+                ${data.spot_mid && data.spot_mid > 0 ? data.spot_mid.toFixed(2) : '--'}
               </div>
               <div className="tabular-nums mt-0.5 text-[11px] text-slate-500 dark:text-[#8B92A5]">
-                價差 ${data.spot_spread.toFixed(2)}
+                價差 ${(data.spot_spread ?? 0).toFixed(2)}
                 {typeof data.basis_bn_cb === 'number'
                   ? ` · 基差 ${data.basis_bn_cb >= 0 ? '+' : ''}${data.basis_bn_cb.toFixed(1)}`
                   : ''}
@@ -253,7 +298,7 @@ export function ShadowPaperPanel() {
             <div className="bento-card p-4">
               <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">行情保護狀態</div>
               <div className="mt-1.5 flex items-center gap-1.5 text-[14px] font-semibold">
-                {data.feed_health.all_healthy ? (
+                {data.feed_health?.all_healthy ? (
                   <span className="inline-flex items-center gap-1.5 text-[#059669] dark:text-[#34D399]">
                     <ShieldCheck className="h-4 w-4" />
                     正常
@@ -261,42 +306,42 @@ export function ShadowPaperPanel() {
                 ) : (
                   <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
                     <ShieldAlert className="h-4 w-4" />
-                    {data.feed_health.status}
+                    {data.feed_health?.status || '--'}
                   </span>
                 )}
               </div>
               <div className="mt-1 text-[11px] text-slate-500 dark:text-[#8B92A5]">
-                BN:{data.feed_health.binance_ok ? 'OK' : '--'} / CB:
-                {data.feed_health.coinbase_ok ? 'OK' : '--'} / PM:
-                {data.feed_health.polymarket_ok ? 'OK' : '--'}
+                BN:{data.feed_health?.binance_ok ? 'OK' : '--'} / CB:
+                {data.feed_health?.coinbase_ok ? 'OK' : '--'} / PM:
+                {data.feed_health?.polymarket_ok ? 'OK' : '--'}
               </div>
             </div>
 
             <div className="bento-card p-4">
               <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">Hard Watchdog</div>
               <div className="mt-1.5 text-[14px] font-semibold">
-                {data.watchdog.kill_switch_active ? (
+                {data.watchdog?.kill_switch_active ? (
                   <span className="text-rose-500">已鎖定熔斷</span>
                 ) : (
                   <span className="text-[#059669] dark:text-[#34D399]">保護中</span>
                 )}
               </div>
               <div className="tabular-nums mt-1 text-[11px] text-slate-500 dark:text-[#8B92A5]">
-                連虧 {data.watchdog.consecutive_losses} | 日回撤{' '}
-                {(data.watchdog.daily_drawdown_pct * 100).toFixed(2)}%
+                連虧 {data.watchdog?.consecutive_losses ?? 0} | 日回撤{' '}
+                {((data.watchdog?.daily_drawdown_pct ?? 0) * 100).toFixed(2)}%
               </div>
             </div>
 
             <div className="bento-card p-4">
               <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                {data.strategy_version || data.calibration_version}
+                {data.strategy_version || data.calibration_version || '方案 C'}
               </div>
               <div className="mt-1 truncate text-[15px] font-bold text-slate-900 dark:text-white">
-                {data.calibration_version}
+                {data.calibration_version || '--'}
               </div>
               <div className="tabular-nums mt-1 text-[11px] text-slate-500 dark:text-[#8B92A5]">
-                σ {(data.sigma_ewma * 100).toFixed(4)}% · 分位{' '}
-                {(data.vol_quantile * 100).toFixed(0)}%
+                σ {((data.sigma_ewma ?? 0) * 100).toFixed(4)}% · 分位{' '}
+                {((data.vol_quantile ?? 0) * 100).toFixed(0)}%
               </div>
             </div>
           </div>
@@ -306,7 +351,7 @@ export function ShadowPaperPanel() {
             <div className="bento-card flex flex-col gap-2 p-4 text-[12.5px]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-slate-900 dark:text-white">
-                  即時評估診斷 · {data.last_eval.window_id}
+                  即時評估診斷（方案 C）· {data.last_eval.window_id}
                 </span>
                 <span className="tabular-nums rounded-full bg-[#3B82F6]/[0.12] px-2.5 py-0.5 text-[11.5px] font-medium text-[#2563EB] dark:text-[#60A5FA]">
                   {data.last_eval.status_reason}
@@ -347,107 +392,300 @@ export function ShadowPaperPanel() {
             </div>
           )}
 
-          {/* 4 Launch Gates */}
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-            {data.gates.map((g) => (
-              <div key={g.id} className="bento-card flex flex-col gap-2 p-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-[12px] font-medium text-slate-500 dark:text-[#8B92A5]">
-                    {g.label}
-                  </span>
-                  {g.passed ? (
-                    <CheckCircle2 className="h-4 w-4 text-[#10B981]" />
-                  ) : (
-                    <XCircle className="h-4 w-4 text-rose-400" />
-                  )}
+          {/* 4 Launch Gates (Plan C Main Ledger) */}
+          {data.gates && data.gates.length > 0 && (
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+              {data.gates.map((g) => (
+                <div key={g.id} className="bento-card flex flex-col gap-2 p-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[12px] font-medium text-slate-500 dark:text-[#8B92A5]">
+                      {g.label}
+                    </span>
+                    {g.passed ? (
+                      <CheckCircle2 className="h-4 w-4 text-[#10B981]" />
+                    ) : (
+                      <XCircle className="h-4 w-4 text-rose-400" />
+                    )}
+                  </div>
+                  <div className="flex items-baseline justify-between">
+                    <span className="tabular-nums text-[22px] font-bold text-slate-900 dark:text-white">
+                      {g.current_display}
+                    </span>
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                        g.passed
+                          ? 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]'
+                          : 'bg-rose-500/[0.14] text-rose-500 dark:text-rose-400'
+                      }`}
+                    >
+                      {g.passed ? 'PASS' : 'FAIL'}
+                    </span>
+                  </div>
                 </div>
-                <div className="flex items-baseline justify-between">
-                  <span className="tabular-nums text-[22px] font-bold text-slate-900 dark:text-white">
-                    {g.current_display}
-                  </span>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                      g.passed
-                        ? 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]'
-                        : 'bg-rose-500/[0.14] text-rose-500 dark:text-rose-400'
-                    }`}
-                  >
-                    {g.passed ? 'PASS' : 'FAIL'}
-                  </span>
+              ))}
+            </div>
+          )}
+
+          {/* Plan C vs Plan B Reference Ledger Table */}
+          {data.plan_c && data.plan_b && (
+            <div className="bento-card overflow-x-auto p-5">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[15px] font-semibold text-slate-900 dark:text-white">
+                    方案 C（主帳本 · 運行中）vs 方案 B（對照帳本）
+                  </h2>
+                  <p className="mt-0.5 text-[12px] text-slate-500 dark:text-[#8B92A5]">
+                    兩者共用同一套影子引擎同即時訊號，方案 B 僅作「無軟封禁／熔斷」對照。
+                    {data.probe
+                      ? ` 純探針目前紀錄 ${data.probe.total_signals} 筆（成交 ${data.probe.filled_trades}，僅訊號被攔截時寫入）。`
+                      : ''}
+                  </p>
                 </div>
               </div>
-            ))}
+              <table className="w-full min-w-[480px] text-left text-[13px]">
+                <thead>
+                  <tr className="border-b border-slate-900/[0.08] text-slate-500 dark:border-white/[0.06] dark:text-[#8B92A5]">
+                    <th className="py-2.5 font-medium">指標</th>
+                    <th className="py-2.5 font-semibold text-[#2563EB] dark:text-[#60A5FA]">
+                      方案 C（主帳本 · 運行中）
+                    </th>
+                    <th className="py-2.5 font-medium">方案 B（對照帳本）</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-900/[0.05] tabular-nums dark:divide-white/[0.05]">
+                  <tr>
+                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">總成交筆數</td>
+                    <td className="py-2.5 font-semibold text-[#2563EB] dark:text-[#60A5FA]">
+                      {data.plan_c.filled_trades}
+                    </td>
+                    <td className="py-2.5 text-slate-600 dark:text-[#CBD5E1]">
+                      {data.plan_b.filled_trades}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">跳過率 (Skip Rate)</td>
+                    <td className="py-2.5 font-medium">{data.plan_c.skip_rate_pct.toFixed(1)}%</td>
+                    <td className="py-2.5 text-slate-600 dark:text-[#CBD5E1]">
+                      {data.plan_b.skip_rate_pct.toFixed(1)}%
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">實際勝率 / 預測勝率</td>
+                    <td className="py-2.5 font-medium">
+                      {data.plan_c.actual_win_rate_pct.toFixed(1)}% /{' '}
+                      {data.plan_c.avg_pred_prob_pct.toFixed(1)}%
+                    </td>
+                    <td className="py-2.5 text-slate-600 dark:text-[#CBD5E1]">
+                      {data.plan_b.actual_win_rate_pct.toFixed(1)}% /{' '}
+                      {data.plan_b.avg_pred_prob_pct.toFixed(1)}%
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">校準誤差 (ECE)</td>
+                    <td className="py-2.5 font-medium">
+                      {data.plan_c.calibration_error_pct.toFixed(2)}%
+                    </td>
+                    <td className="py-2.5 text-slate-600 dark:text-[#CBD5E1]">
+                      {data.plan_b.calibration_error_pct.toFixed(2)}%
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">逆向選擇中招率</td>
+                    <td className="py-2.5 font-medium">
+                      {data.plan_c.adverse_selection_rate_pct.toFixed(1)}%
+                    </td>
+                    <td className="py-2.5 text-slate-600 dark:text-[#CBD5E1]">
+                      {data.plan_b.adverse_selection_rate_pct.toFixed(1)}%
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">攔截劣勢訊號</td>
+                    <td className="py-2.5 font-medium">{data.plan_c.blocked_by_bandit}</td>
+                    <td className="py-2.5 text-slate-600 dark:text-[#CBD5E1]">
+                      {data.plan_b.blocked_by_bandit}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">累計淨利 (USD)</td>
+                    <td className="py-2.5 font-semibold">${data.plan_c.net_pnl.toFixed(2)}</td>
+                    <td className="py-2.5 text-slate-600 dark:text-[#CBD5E1]">
+                      ${data.plan_b.net_pnl.toFixed(2)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">最大回撤 (USD)</td>
+                    <td className="py-2.5 font-medium">${data.plan_c.max_drawdown_usd.toFixed(2)}</td>
+                    <td className="py-2.5 text-slate-600 dark:text-[#CBD5E1]">
+                      ${data.plan_b.max_drawdown_usd.toFixed(2)}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Paired Recent Trades by Signal */}
+          <div className="bento-card p-5">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="text-[15px] font-semibold text-slate-900 dark:text-white">
+                  近期模擬紀錄（按同一筆訊號分組）
+                </h2>
+                <p className="mt-0.5 text-[12px] text-slate-500 dark:text-[#8B92A5]">
+                  同一窗口、方向同時間觸發嘅訊號會同時寫入方案 C 主帳本同方案 B 對照帳本（被攔截時再記純探針），以下會合併標示為「同一筆模擬」，避免誤以為係獨立兩筆交易。
+                </p>
+              </div>
+              <span className="tabular-nums rounded-full bg-slate-900/[0.05] px-2.5 py-0.5 text-[11.5px] font-medium text-slate-600 dark:bg-white/[0.07] dark:text-[#CBD5E1]">
+                {tradeGroups.length} 組訊號 / {(data.recent_trades ?? []).length} 條帳本紀錄
+              </span>
+            </div>
+
+            {tradeGroups.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-900/[0.1] px-4 py-6 text-center text-[13px] text-slate-500 dark:border-white/[0.1] dark:text-[#8B92A5]">
+                暫無近期模擬紀錄（/paper.json 嘅 recent_trades 目前為空）。
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                {tradeGroups.map((group) => {
+                  const isMultiLedger = group.rows.length > 1;
+                  const distinctCount = new Set(group.rows.map((r) => r.ledger_type)).size;
+                  return (
+                    <div
+                      key={group.key}
+                      className={`rounded-xl border p-3.5 transition-colors ${
+                        isMultiLedger
+                          ? 'border-[#3B82F6]/25 bg-[#3B82F6]/[0.04] dark:border-[#3B82F6]/30 dark:bg-[#3B82F6]/[0.06]'
+                          : 'border-slate-900/[0.07] bg-slate-900/[0.015] dark:border-white/[0.07] dark:bg-white/[0.02]'
+                      }`}
+                    >
+                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="tabular-nums text-[12.5px] font-semibold text-slate-900 dark:text-white">
+                            {group.window_id}
+                          </span>
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                              group.direction === 'UP'
+                                ? 'bg-[#14B8A6]/[0.15] text-[#0D9488] dark:text-[#2DD4BF]'
+                                : 'bg-[#3B82F6]/[0.14] text-[#2563EB] dark:text-[#60A5FA]'
+                            }`}
+                          >
+                            {group.direction}
+                          </span>
+                          <span className="rounded-md bg-slate-900/[0.05] px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-white/[0.07] dark:text-[#CBD5E1]">
+                            {group.bucket_id}
+                          </span>
+                          <span className="tabular-nums text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
+                            {formatSignalTime(group.signal_ts)}
+                          </span>
+                        </div>
+
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                            isMultiLedger
+                              ? 'bg-[#3B82F6] text-white shadow-[0_2px_8px_rgba(59,130,246,0.3)]'
+                              : 'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-[#CBD5E1]'
+                          }`}
+                        >
+                          {isMultiLedger && <GitCompareArrows className="h-3.5 w-3.5" />}
+                          {getGroupRelationLabel(group)}
+                        </span>
+                      </div>
+
+                      {isMultiLedger && (
+                        <div className="mb-2 text-[11.5px] text-[#2563EB] dark:text-[#93C5FD]">
+                          同一次訊號同時寫入呢 {distinctCount} 個帳本，並非獨立 {group.rows.length} 筆交易。
+                        </div>
+                      )}
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full min-w-[540px] text-left text-[12.5px]">
+                          <thead>
+                            <tr className="border-b border-slate-900/[0.07] text-[11.5px] text-slate-500 dark:border-white/[0.06] dark:text-[#8B92A5]">
+                              <th className="py-1.5 pr-3 font-medium">帳本</th>
+                              <th className="py-1.5 pr-3 font-medium">狀態</th>
+                              <th className="py-1.5 pr-3 font-medium">成交均價</th>
+                              <th className="py-1.5 pr-3 font-medium">模型勝率 / EV</th>
+                              <th className="py-1.5 pr-3 font-medium">淨損益</th>
+                              <th className="py-1.5 pr-3 font-medium">歸因</th>
+                              <th className="py-1.5 font-medium">紀錄 ID</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-900/[0.05] tabular-nums dark:divide-white/[0.05]">
+                            {group.rows.map((row) => {
+                              const meta = LEDGER_META[row.ledger_type] ?? {
+                                label: row.ledger_type,
+                                className:
+                                  'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-[#CBD5E1]',
+                              };
+                              return (
+                                <tr key={row.trade_uid}>
+                                  <td className="py-2 pr-3">
+                                    <span
+                                      className={`inline-flex items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${meta.className}`}
+                                    >
+                                      {meta.label}
+                                    </span>
+                                  </td>
+                                  <td className="py-2 pr-3">
+                                    <span
+                                      className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${getFillBadgeClass(row.fill_status)}`}
+                                    >
+                                      {row.fill_status}
+                                    </span>
+                                  </td>
+                                  <td className="py-2 pr-3 font-medium text-slate-900 dark:text-white">
+                                    {row.fill_price_vwap != null
+                                      ? `$${row.fill_price_vwap.toFixed(3)}`
+                                      : '--'}
+                                  </td>
+                                  <td className="py-2 pr-3 text-slate-600 dark:text-[#CBD5E1]">
+                                    {(row.p_true * 100).toFixed(1)}% /{' '}
+                                    {row.ev_at_sig >= 0 ? '+' : ''}
+                                    {(row.ev_at_sig * 100).toFixed(2)}%
+                                  </td>
+                                  <td
+                                    className={`py-2 pr-3 font-semibold ${
+                                      row.net_pnl == null
+                                        ? 'text-slate-400 dark:text-[#8B92A5]'
+                                        : row.net_pnl > 0
+                                          ? 'text-[#059669] dark:text-[#34D399]'
+                                          : row.net_pnl < 0
+                                            ? 'text-rose-500 dark:text-rose-400'
+                                            : 'text-slate-600 dark:text-[#CBD5E1]'
+                                    }`}
+                                  >
+                                    {row.net_pnl != null
+                                      ? `${row.net_pnl >= 0 ? '+' : ''}$${row.net_pnl.toFixed(2)}`
+                                      : '待結算'}
+                                  </td>
+                                  <td className="py-2 pr-3 text-slate-500 dark:text-[#8B92A5]">
+                                    {row.attribution || '--'}
+                                  </td>
+                                  <td className="max-w-[140px] truncate py-2 text-[11px] text-slate-400 dark:text-[#8B92A5]" title={row.trade_uid}>
+                                    {row.trade_uid}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          {/* Plan B vs Plan C Table */}
+          {/* 6-Bucket Bandit Snapshot (Plan C classification) */}
           <div className="bento-card overflow-x-auto p-5">
-            <h2 className="mb-3 text-[15px] font-semibold text-slate-900 dark:text-white">
-              方案 B（純公式對照）vs 方案 C（軟封禁 + 硬熔斷）
+            <h2 className="mb-1 text-[15px] font-semibold text-slate-900 dark:text-white">
+              方案 C 狀態桶即時信任度（6 個分類）
             </h2>
-            <table className="w-full min-w-[480px] text-left text-[13px]">
-              <thead>
-                <tr className="border-b border-slate-900/[0.08] text-slate-500 dark:border-white/[0.06] dark:text-[#8B92A5]">
-                  <th className="py-2.5 font-medium">指標</th>
-                  <th className="py-2.5 font-medium">方案 B（對照）</th>
-                  <th className="py-2.5 font-medium">方案 C（主帳本）</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-900/[0.05] tabular-nums dark:divide-white/[0.05]">
-                <tr>
-                  <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">總成交筆數</td>
-                  <td className="py-2.5 font-medium">{data.plan_b.filled_trades}</td>
-                  <td className="py-2.5 font-semibold text-[#3B82F6]">{data.plan_c.filled_trades}</td>
-                </tr>
-                <tr>
-                  <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">跳過率 (Skip Rate)</td>
-                  <td className="py-2.5">{data.plan_b.skip_rate_pct.toFixed(1)}%</td>
-                  <td className="py-2.5">{data.plan_c.skip_rate_pct.toFixed(1)}%</td>
-                </tr>
-                <tr>
-                  <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">實際勝率 / 預測勝率</td>
-                  <td className="py-2.5">
-                    {data.plan_b.actual_win_rate_pct.toFixed(1)}% /{' '}
-                    {data.plan_b.avg_pred_prob_pct.toFixed(1)}%
-                  </td>
-                  <td className="py-2.5">
-                    {data.plan_c.actual_win_rate_pct.toFixed(1)}% /{' '}
-                    {data.plan_c.avg_pred_prob_pct.toFixed(1)}%
-                  </td>
-                </tr>
-                <tr>
-                  <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">校準誤差 (ECE)</td>
-                  <td className="py-2.5">{data.plan_b.calibration_error_pct.toFixed(2)}%</td>
-                  <td className="py-2.5">{data.plan_c.calibration_error_pct.toFixed(2)}%</td>
-                </tr>
-                <tr>
-                  <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">逆向選擇中招率</td>
-                  <td className="py-2.5">{data.plan_b.adverse_selection_rate_pct.toFixed(1)}%</td>
-                  <td className="py-2.5">{data.plan_c.adverse_selection_rate_pct.toFixed(1)}%</td>
-                </tr>
-                <tr>
-                  <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">攔截劣勢訊號</td>
-                  <td className="py-2.5">{data.plan_b.blocked_by_bandit}</td>
-                  <td className="py-2.5 font-medium">{data.plan_c.blocked_by_bandit}</td>
-                </tr>
-                <tr>
-                  <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">累計淨利 (USD)</td>
-                  <td className="py-2.5">${data.plan_b.net_pnl.toFixed(2)}</td>
-                  <td className="py-2.5 font-semibold">${data.plan_c.net_pnl.toFixed(2)}</td>
-                </tr>
-                <tr>
-                  <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">最大回撤 (USD)</td>
-                  <td className="py-2.5">${data.plan_b.max_drawdown_usd.toFixed(2)}</td>
-                  <td className="py-2.5">${data.plan_c.max_drawdown_usd.toFixed(2)}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          {/* 6-Bucket Bandit Snapshot */}
-          <div className="bento-card overflow-x-auto p-5">
-            <h2 className="mb-3 text-[15px] font-semibold text-slate-900 dark:text-white">
-              6 狀態桶 Contextual Bandit 即時信任度
-            </h2>
+            <p className="mb-3 text-[12px] text-slate-500 dark:text-[#8B92A5]">
+              直接讀取 /paper.json 嘅 buckets；屬於方案 C 入面嘅波動率 × 剩餘時間分類，唔係 6 套策略。
+            </p>
             <table className="w-full min-w-[520px] text-left text-[13px]">
               <thead>
                 <tr className="border-b border-slate-900/[0.08] text-slate-500 dark:border-white/[0.06] dark:text-[#8B92A5]">
@@ -461,31 +699,43 @@ export function ShadowPaperPanel() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-900/[0.05] tabular-nums dark:divide-white/[0.05]">
-                {data.buckets.map((b) => (
-                  <tr key={b.bucket_id}>
-                    <td className="py-2.5 font-medium">{b.bucket_id}</td>
-                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">{b.vol_regime}</td>
-                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">{b.time_regime}</td>
-                    <td className="py-2.5 font-semibold">{b.w_k.toFixed(2)}</td>
-                    <td className="py-2.5">
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                          b.state === 'ALLOW'
-                            ? 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]'
-                            : b.state === 'THROTTLE'
-                              ? 'bg-amber-500/[0.15] text-amber-600 dark:text-amber-400'
-                              : 'bg-rose-500/[0.14] text-rose-500 dark:text-rose-400'
-                        }`}
-                      >
-                        {b.state}
-                      </span>
-                    </td>
-                    <td className="py-2.5">{(b.min_edge_k * 100).toFixed(2)}%</td>
-                    <td className="py-2.5">
-                      {b.sample_count} / {b.probe_count}
+                {(data.buckets ?? []).length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-5 text-center text-slate-500 dark:text-[#8B92A5]">
+                      /paper.json 暫無 buckets 數據。
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  (data.buckets ?? []).map((b) => (
+                    <tr key={b.bucket_id}>
+                      <td className="py-2.5 font-medium">{b.bucket_id}</td>
+                      <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">
+                        {b.vol_regime || '--'}
+                      </td>
+                      <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">
+                        {b.time_regime || '--'}
+                      </td>
+                      <td className="py-2.5 font-semibold">{b.w_k.toFixed(2)}</td>
+                      <td className="py-2.5">
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                            b.state === 'ALLOW'
+                              ? 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]'
+                              : b.state === 'THROTTLE'
+                                ? 'bg-amber-500/[0.15] text-amber-600 dark:text-amber-400'
+                                : 'bg-rose-500/[0.14] text-rose-500 dark:text-rose-400'
+                          }`}
+                        >
+                          {b.state}
+                        </span>
+                      </td>
+                      <td className="py-2.5">{(b.min_edge_k * 100).toFixed(2)}%</td>
+                      <td className="py-2.5">
+                        {b.sample_count} / {b.probe_count ?? 0}
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -494,3 +744,4 @@ export function ShadowPaperPanel() {
     </div>
   );
 }
+

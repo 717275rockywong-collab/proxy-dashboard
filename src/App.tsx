@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Check,
   ChevronRight,
   Copy,
   Layers,
+  Link2,
   Moon,
   Pause,
   Play,
@@ -28,51 +30,9 @@ import {
   TrafficTrendChart,
   type TrafficPoint,
 } from './components/TrafficTrendChart';
+import type { BucketState, PaperPayload } from './types/paper';
 
-type StrategyMode = 'plan_c' | 'plan_b' | 'probe';
 type ThemeMode = 'dark' | 'light';
-
-interface LivePaperSummary {
-  spot_mid?: number;
-  spot_spread?: number;
-  sigma_ewma?: number;
-  active_window?: {
-    window_id?: string;
-    strike_k?: number | null;
-    time_remaining_s?: number;
-    up_best_ask?: number | null;
-    down_best_ask?: number | null;
-  } | null;
-  feed_health?: {
-    binance_ok: boolean;
-    coinbase_ok: boolean;
-    polymarket_ok: boolean;
-    all_healthy: boolean;
-    status: string;
-    binance_age_ms: number;
-    coinbase_age_ms: number;
-  };
-  watchdog?: {
-    kill_switch_active: boolean;
-    daily_drawdown_pct: number;
-    consecutive_losses: number;
-  };
-  plan_c?: {
-    bankroll: number;
-    net_pnl: number;
-    settled_trades: number;
-    filled_trades: number;
-    blocked_by_bandit: number;
-    max_drawdown_usd: number;
-  };
-  buckets?: Array<{
-    bucket_id: string;
-    w_k: number;
-    state: 'ALLOW' | 'THROTTLE' | 'SOFT_BAN';
-    min_edge_k: number;
-    sample_count: number;
-  }>;
-}
 
 const INITIAL_UP_SERIES = [
   0.81, 0.82, 0.81, 0.83, 0.84, 0.83, 0.85, 0.84, 0.86, 0.85, 0.87, 0.86,
@@ -110,17 +70,17 @@ function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
 
-const MODE_LABELS: Record<StrategyMode, string> = {
-  plan_c: '方案 C',
-  plan_b: '方案 B',
-  probe: '純探針',
+const BUCKET_STATE_LABELS: Record<BucketState, string> = {
+  ALLOW: 'ALLOW 放行',
+  THROTTLE: 'THROTTLE 降倉',
+  SOFT_BAN: 'SOFT_BAN 軟封禁',
 };
 
 const TAB_TITLES: Record<NavTabId, string> = {
   dashboard: 'BTC 5m 影子交易',
   connections: '影子帳本 (/paper)',
-  proxies: '6 狀態桶策略',
-  config: '風控不變量參數',
+  proxies: '狀態桶（方案 C 分類）',
+  config: '方案 C 風控參數',
   tools: 'Platt 離線校準',
 };
 
@@ -144,31 +104,27 @@ function getSavedApiBase(): string {
   return (import.meta.env.VITE_SHADOW_API_URL || '').replace(/\/+$/, '');
 }
 
-const SIM_BUCKETS = [
-  { bucket_id: 'LOW_LATE', vol: 'LOW (<52%)', time: '16–45s', w_k: 0.96, state: 'ALLOW' as const, edge: 2.50, samples: 8 },
-  { bucket_id: 'LOW_MIDLATE', vol: 'LOW (<52%)', time: '46–90s', w_k: 0.88, state: 'ALLOW' as const, edge: 2.50, samples: 5 },
-  { bucket_id: 'MID_LATE', vol: 'MID (52–85%)', time: '16–45s', w_k: 0.62, state: 'THROTTLE' as const, edge: 3.92, samples: 3 },
-  { bucket_id: 'MID_MIDLATE', vol: 'MID (52–85%)', time: '46–90s', w_k: 0.78, state: 'ALLOW' as const, edge: 2.50, samples: 2 },
-  { bucket_id: 'HIGH_LATE', vol: 'HIGH (>85%)', time: '16–45s', w_k: 0.34, state: 'SOFT_BAN' as const, edge: 4.98, samples: 0 },
-  { bucket_id: 'HIGH_MIDLATE', vol: 'HIGH (>85%)', time: '46–90s', w_k: 0.71, state: 'ALLOW' as const, edge: 2.50, samples: 0 },
-];
-
 export function App() {
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [activeTab, setActiveTab] = useState<NavTabId>('dashboard');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
-  // Strategy control states
+  // Engine preview & live sync states (always Plan C; no strategy-switching control)
   const [isRunning, setIsRunning] = useState(true);
-  const [strategyMode, setStrategyMode] = useState<StrategyMode>('plan_c');
   const [autoEval, setAutoEval] = useState(true);
   const [watchdogEnabled, setWatchdogEnabled] = useState(true);
   const [liveSync, setLiveSync] = useState(true);
 
-  // Live or simulated Polymarket BTC 5m metrics
+  // Shared live /paper.json state across Overview, ShadowPaperPanel, and Buckets tab
   const [apiBase, setApiBase] = useState<string>(getSavedApiBase);
-  const [liveData, setLiveData] = useState<LivePaperSummary | null>(null);
-  const [windowRemaining, setWindowRemaining] = useState(48); // Late-window countdown demo
+  const [liveData, setLiveData] = useState<PaperPayload | null>(null);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [apiLoading, setApiLoading] = useState<boolean>(false);
+  const [lastUpdatedTs, setLastUpdatedTs] = useState<number | null>(null);
+  const requestIdRef = useRef(0);
+
+  // Live or preview Polymarket BTC 5m display metrics
+  const [windowRemaining, setWindowRemaining] = useState(48);
   const [strikeK, setStrikeK] = useState(96420.5);
   const [spotPrice, setSpotPrice] = useState(96518.2);
   const [upAsk, setUpAsk] = useState(0.86);
@@ -206,48 +162,77 @@ export function App() {
     }
   }, [theme]);
 
-  // Refresh saved API URL when returning from ShadowPaperPanel
-  useEffect(() => {
-    if (activeTab === 'dashboard') {
-      setApiBase(getSavedApiBase());
-    }
-  }, [activeTab]);
-
-  // Poll Fly.io Rust backend when configured and liveSync enabled
-  useEffect(() => {
-    if (!apiBase || !liveSync) {
+  const fetchPaperSnapshot = useCallback(async (base: string) => {
+    const cleaned = base.trim().replace(/\/+$/, '');
+    if (!cleaned) {
+      requestIdRef.current += 1;
       setLiveData(null);
+      setApiError(null);
+      setApiLoading(false);
+      setLastUpdatedTs(null);
       return;
     }
-    let cancelled = false;
-    const poll = async () => {
-      try {
-        const res = await fetch(`${apiBase}/paper.json`, { cache: 'no-store' });
-        if (!res.ok) return;
-        const json: LivePaperSummary = await res.json();
-        if (!cancelled) {
-          setLiveData(json);
-          if (json.spot_mid && json.spot_mid > 0) setSpotPrice(json.spot_mid);
-          if (json.active_window?.strike_k) setStrikeK(json.active_window.strike_k);
-          if (typeof json.active_window?.time_remaining_s === 'number') {
-            setWindowRemaining(json.active_window.time_remaining_s);
-          }
-          if (json.active_window?.up_best_ask) setUpAsk(json.active_window.up_best_ask);
-          if (json.active_window?.down_best_ask) setDownAsk(json.active_window.down_best_ask);
-        }
-      } catch {
-        if (!cancelled) setLiveData(null);
+
+    const reqId = ++requestIdRef.current;
+    setApiLoading(true);
+    try {
+      const res = await fetch(`${cleaned}/paper.json`, { cache: 'no-store' });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
       }
-    };
-    poll();
-    const id = window.setInterval(poll, 3000);
+      const json: PaperPayload = await res.json();
+      if (reqId !== requestIdRef.current) return;
+
+      setLiveData(json);
+      setApiError(null);
+      setLastUpdatedTs(Date.now());
+      if (json.spot_mid && json.spot_mid > 0) setSpotPrice(json.spot_mid);
+      if (json.active_window?.strike_k) setStrikeK(json.active_window.strike_k);
+      if (typeof json.active_window?.time_remaining_s === 'number') {
+        setWindowRemaining(json.active_window.time_remaining_s);
+      }
+      if (json.active_window?.up_best_ask) setUpAsk(json.active_window.up_best_ask);
+      if (json.active_window?.down_best_ask) setDownAsk(json.active_window.down_best_ask);
+    } catch (err) {
+      if (reqId !== requestIdRef.current) return;
+      setLiveData(null);
+      setApiError(err instanceof Error ? err.message : '無法連線至影子後端');
+    } finally {
+      if (reqId === requestIdRef.current) {
+        setApiLoading(false);
+      }
+    }
+  }, []);
+
+  const handleSaveApiBase = useCallback((url: string) => {
+    const cleaned = url.trim().replace(/\/+$/, '');
+    setApiBase(cleaned);
+    try {
+      window.localStorage.setItem('shadow_api_url', cleaned);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, []);
+
+  // Poll shadow backend /paper.json when configured and liveSync enabled
+  useEffect(() => {
+    if (!apiBase || !liveSync) {
+      requestIdRef.current += 1;
+      setLiveData(null);
+      setApiError(null);
+      setApiLoading(false);
+      return;
+    }
+    fetchPaperSnapshot(apiBase);
+    const id = window.setInterval(() => {
+      fetchPaperSnapshot(apiBase);
+    }, 3000);
     return () => {
-      cancelled = true;
       window.clearInterval(id);
     };
-  }, [apiBase, liveSync]);
+  }, [apiBase, liveSync, fetchPaperSnapshot]);
 
-  // Smooth 1-second simulation tick (fallback when backend is not connected)
+  // Smooth 1-second preview tick (only affects curve/countdown when not live)
   useEffect(() => {
     if (!isRunning) return;
 
@@ -295,12 +280,12 @@ export function App() {
   };
 
   const handleCopyApi = async () => {
-    const text = apiBase || 'https://pm-btc5m-shadow.fly.dev';
+    if (!apiBase) return;
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(apiBase);
     } catch {
       const textarea = document.createElement('textarea');
-      textarea.value = text;
+      textarea.value = apiBase;
       textarea.style.position = 'fixed';
       textarea.style.opacity = '0';
       document.body.appendChild(textarea);
@@ -315,26 +300,38 @@ export function App() {
   const handleRefreshGate = () => {
     if (refreshingGate) return;
     setRefreshingGate(true);
+    if (apiBase) {
+      fetchPaperSnapshot(apiBase);
+    }
     window.setTimeout(() => setRefreshingGate(false), 750);
   };
 
-  // Derived metrics (live from Fly.io or demo values)
-  const bankroll = liveData?.plan_c?.bankroll ?? 200.0;
-  const settledTrades = liveData?.plan_c?.settled_trades ?? 18;
-  const blockedSignals = liveData?.plan_c?.blocked_by_bandit ?? 6;
-  const dailyDrawdownPct = (liveData?.watchdog?.daily_drawdown_pct ?? 0.004) * 100;
-  const gateProgressPct = Math.min(100, Math.round((settledTrades / 50) * 100));
+  // Derived Plan C metrics strictly from live /paper.json (no fabricated fallback numbers)
+  const bankroll = liveData?.plan_c?.bankroll ?? null;
+  const settledTrades = liveData?.plan_c?.settled_trades ?? null;
+  const blockedSignals = liveData?.plan_c?.blocked_by_bandit ?? null;
+  const dailyDrawdownPct = liveData?.watchdog
+    ? liveData.watchdog.daily_drawdown_pct * 100
+    : null;
+  const gateProgressPct =
+    settledTrades != null ? Math.min(100, Math.round((settledTrades / 50) * 100)) : 0;
   const feeUp = 0.05 * upAsk * (1 - upAsk);
   const upEvPct = (upFairProb / 100 - upAsk - feeUp - 0.004) * 100;
-  const exposureUsd = Number((bankroll * 0.04).toFixed(2)); // 4% hard Kelly cap
-  const availableUsd = Number((bankroll - exposureUsd).toFixed(2));
+  const exposureUsd = bankroll != null ? Number((bankroll * 0.04).toFixed(2)) : null; // 4% hard Kelly cap
+  const availableUsd =
+    bankroll != null && exposureUsd != null ? Number((bankroll - exposureUsd).toFixed(2)) : null;
   const inEntryZone = windowRemaining >= 16 && windowRemaining <= 90;
-  const allowCount = liveData?.buckets
-    ? liveData.buckets.filter((b) => b.state === 'ALLOW').length
-    : 4;
-  const banCount = liveData?.buckets
-    ? liveData.buckets.filter((b) => b.state === 'SOFT_BAN').length
-    : 1;
+  const liveBuckets = liveData?.buckets ?? null;
+  const allowCount = liveBuckets
+    ? liveBuckets.filter((b) => b.state === 'ALLOW').length
+    : null;
+  const throttleCount = liveBuckets
+    ? liveBuckets.filter((b) => b.state === 'THROTTLE').length
+    : null;
+  const banCount = liveBuckets
+    ? liveBuckets.filter((b) => b.state === 'SOFT_BAN').length
+    : null;
+
 
   return (
     <div className="flex min-h-screen w-full bg-[var(--bg-canvas)] text-slate-900 transition-colors duration-200 dark:text-white">
@@ -397,7 +394,13 @@ export function App() {
                 {TAB_TITLES[activeTab]}
               </h1>
               <span className="text-[12.5px] font-medium text-slate-500 dark:text-[#8B92A5]">
-                {liveData ? 'Fly.io 即時連線' : '本地即時模擬展示（唯讀無下單權限）'}
+                {liveData
+                  ? '目前運行：方案 C（主帳本）· /paper.json 即時連線'
+                  : apiError
+                    ? '目前運行：方案 C（主帳本）· 後端連線失敗'
+                    : apiBase && !liveSync
+                      ? '目前運行：方案 C（主帳本）· 已暫停同步'
+                      : '目前運行：方案 C（主帳本）· 未連線後端（曲線為展示預覽）'}
               </span>
             </div>
 
@@ -435,7 +438,7 @@ export function App() {
                 ) : (
                   <Pause className="h-3.5 w-3.5" strokeWidth={2.3} />
                 )}
-                <span>{isRunning ? '影子運行中' : '已暫停'}</span>
+                <span>{isRunning ? '運行中：方案 C' : '已暫停'}</span>
               </div>
             </div>
           </header>
@@ -463,11 +466,11 @@ export function App() {
                   <div className="relative z-10 flex h-full min-w-0 flex-col justify-between gap-5">
                     <div className="flex flex-wrap items-center gap-2">
                       <Radio
-                        className="h-[16px] w-[16px] text-slate-400 dark:text-[#8B92A5]"
+                        className="h-[16px] w-[16px] text-[#3B82F6]"
                         strokeWidth={1.9}
                       />
-                      <span className="text-[13px] font-medium text-slate-500 dark:text-[#8B92A5]">
-                        Polymarket 引擎
+                      <span className="text-[13px] font-semibold text-slate-700 dark:text-[#E5E7EB]">
+                        目前運行：方案 C（主帳本）
                       </span>
                       <span
                         className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${
@@ -488,7 +491,7 @@ export function App() {
                     </div>
 
                     <div className="flex items-center gap-3.5">
-                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-900/[0.08] bg-slate-100 text-[12px] font-bold tracking-wide text-slate-700 dark:border-white/[0.08] dark:bg-[#222736] dark:text-[#E2E8F0]">
+                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#3B82F6]/25 bg-[#3B82F6]/[0.12] text-[12px] font-bold tracking-wide text-[#2563EB] dark:border-[#3B82F6]/30 dark:bg-[#3B82F6]/[0.18] dark:text-[#60A5FA]">
                         5M
                       </div>
                       <div className="min-w-0">
@@ -496,6 +499,9 @@ export function App() {
                           <h2 className="truncate text-[20px] font-bold leading-tight tracking-[-0.02em] text-slate-900 dark:text-white sm:text-[22px]">
                             BTC-UpDown-5m
                           </h2>
+                          <span className="rounded-md border border-[#3B82F6]/25 bg-[#3B82F6]/[0.12] px-2 py-0.5 text-[11px] font-semibold text-[#2563EB] dark:border-[#3B82F6]/30 dark:bg-[#3B82F6]/[0.18] dark:text-[#60A5FA]">
+                            方案 C 主帳本
+                          </span>
                           <span className="rounded-md border border-slate-900/[0.06] bg-slate-900/[0.04] px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]">
                             唯讀影子
                           </span>
@@ -503,6 +509,9 @@ export function App() {
                             Late-Window
                           </span>
                         </div>
+                        <p className="mt-1 text-[12px] text-slate-500 dark:text-[#8B92A5]">
+                          單一影子引擎運行中：方案 C 為唯一主帳本，6 個狀態桶屬於方案 C 內部分類。
+                        </p>
                       </div>
                     </div>
 
@@ -537,12 +546,13 @@ export function App() {
                     </div>
                   </div>
 
-                  {/* Right Large Circular Power / Pause-Play Button */}
+                  {/* Right Large Circular Local Display Pause-Play Button */}
                   <button
                     id="power-toggle-btn"
                     type="button"
                     onClick={() => setIsRunning((r) => !r)}
-                    aria-label={isRunning ? '暫停影子策略評估' : '啟動影子策略評估'}
+                    aria-label={isRunning ? '暫停本地畫面更新' : '恢復本地畫面更新'}
+                    title={isRunning ? '暫停本地畫面更新（不影響後端）' : '恢復本地畫面更新'}
                     className={`relative z-10 flex h-[66px] w-[66px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#3B82F6] text-white transition-all duration-200 hover:scale-[1.04] hover:bg-[#4F90F8] active:scale-[0.94] sm:h-[78px] sm:w-[78px] ${
                       isRunning ? 'power-glow-active' : 'power-glow-paused bg-[#2563EB]/80'
                     }`}
@@ -642,48 +652,41 @@ export function App() {
                 </div>
               </section>
 
-              {/* Row 2: Control Strip (2 : 1 : 1) */}
+              {/* Row 2: Read-only Ledger Architecture Strip (2 : 1 : 1) */}
               <section
-                aria-label="策略控制列"
+                aria-label="帳本架構與本機顯示控制"
                 className="grid grid-cols-2 gap-3.5 lg:grid-cols-4 lg:gap-4"
               >
-                <div className="bento-card col-span-2 flex min-h-[68px] flex-col items-stretch justify-between gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:px-5">
-                  <div className="flex items-center gap-2.5 text-[14px] font-medium text-slate-700 dark:text-[#E5E7EB]">
-                    <Route
-                      className="h-[18px] w-[18px] text-slate-400 dark:text-[#8B92A5]"
-                      strokeWidth={1.85}
-                    />
-                    <span>交易策略模式</span>
+                <div className="bento-card col-span-2 flex min-h-[68px] flex-col justify-center gap-2.5 px-4 py-3.5 sm:px-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-[14px] font-medium text-slate-700 dark:text-[#E5E7EB]">
+                      <Route
+                        className="h-[18px] w-[18px] text-[#3B82F6]"
+                        strokeWidth={1.85}
+                      />
+                      <span>帳本架構（同一個影子引擎）</span>
+                    </div>
+                    <span className="text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
+                      唯讀說明 · 非切換按鈕
+                    </span>
                   </div>
 
-                  <div
-                    role="radiogroup"
-                    aria-label="策略模式選擇"
-                    className="flex w-full items-center rounded-full border border-slate-900/[0.06] bg-slate-900/[0.05] p-1 dark:border-white/[0.08] dark:bg-[#0B0D13]/80 sm:inline-flex sm:w-auto"
-                  >
-                    {(['plan_c', 'plan_b', 'probe'] as StrategyMode[]).map(
-                      (mode) => {
-                        const active = strategyMode === mode;
-                        return (
-                          <button
-                            key={mode}
-                            id={`mode-${mode}`}
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            onClick={() => setStrategyMode(mode)}
-                            className={`flex-1 cursor-pointer rounded-full px-4 py-1.5 text-[13px] font-medium transition-all duration-200 active:scale-[0.96] sm:flex-none ${
-                              active
-                                ? 'bg-[#3B82F6] text-white shadow-[0_2px_10px_rgba(59,130,246,0.38)]'
-                                : 'text-slate-500 hover:text-slate-900 dark:text-[#8B92A5] dark:hover:text-white'
-                            }`}
-                          >
-                            {MODE_LABELS[mode]}
-                          </button>
-                        );
-                      }
-                    )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[#3B82F6] px-3 py-1 text-[12px] font-semibold text-white shadow-[0_2px_10px_rgba(59,130,246,0.35)]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                      方案 C · 主帳本（運行中）
+                    </span>
+                    <span className="inline-flex items-center rounded-full border border-slate-900/[0.08] bg-slate-900/[0.04] px-3 py-1 text-[12px] font-medium text-slate-600 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-[#CBD5E1]">
+                      方案 B · 對照帳本（無軟封禁）
+                    </span>
+                    <span className="inline-flex items-center rounded-full border border-amber-500/20 bg-amber-500/[0.1] px-3 py-1 text-[12px] font-medium text-amber-700 dark:text-amber-300">
+                      純探針 · 僅訊號被攔截時記錄
+                    </span>
                   </div>
+
+                  <p className="text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
+                    三個帳本來自同一套後端引擎；方案 B 同純探針只作對照紀錄，唔會切換正在運行嘅策略。
+                  </p>
                 </div>
 
                 <div className="bento-card flex min-h-[68px] flex-col items-start justify-between gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:px-5">
@@ -753,19 +756,21 @@ export function App() {
                 aria-label="引擎連線與風控詳情"
                 className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4 lg:gap-4"
               >
-                {/* Fly.io Backend Card */}
+                {/* Shadow Backend Card */}
                 <div className="bento-card flex flex-col justify-between gap-4 p-5">
                   <div>
                     <div className="mb-3 flex items-center justify-between">
                       <span className="text-[13px] font-medium text-slate-500 dark:text-[#8B92A5]">
-                        Fly.io 影子引擎
+                        影子後端連線
                       </span>
                       <button
                         id="copy-api-btn"
                         type="button"
                         onClick={handleCopyApi}
+                        disabled={!apiBase}
+                        title={apiBase ? '複製後端 API 網址' : '尚未設定後端網址'}
                         aria-label="複製後端 API 網址"
-                        className="relative inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[12px] text-slate-500 transition-colors hover:bg-slate-900/[0.05] hover:text-slate-900 dark:text-[#8B92A5] dark:hover:bg-white/[0.06] dark:hover:text-white"
+                        className="relative inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2 text-[12px] text-slate-500 transition-colors hover:bg-slate-900/[0.05] hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 dark:text-[#8B92A5] dark:hover:bg-white/[0.06] dark:hover:text-white"
                       >
                         {copiedApi ? (
                           <span className="animate-fade-in-up inline-flex items-center gap-1 font-medium text-[#059669] dark:text-[#10B981]">
@@ -779,7 +784,15 @@ export function App() {
                     </div>
 
                     <div className="truncate text-[20px] font-bold tracking-[-0.02em] text-slate-900 dark:text-white">
-                      {liveData ? '即時同步中' : apiBase ? '等待連線' : '模擬展示中'}
+                      {liveData
+                        ? '即時同步中'
+                        : apiError
+                          ? '連線失敗'
+                          : !liveSync
+                            ? '同步已暫停'
+                            : apiBase
+                              ? '等待連線'
+                              : '未設定網址'}
                     </div>
                   </div>
 
@@ -839,10 +852,10 @@ export function App() {
                   <div className="flex flex-col gap-2.5">
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="tabular-nums text-[24px] font-bold tracking-[-0.02em] text-slate-900 dark:text-white">
-                        {gateProgressPct}%
+                        {settledTrades != null ? `${gateProgressPct}%` : '--'}
                       </span>
                       <span className="tabular-nums text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
-                        {settledTrades} / 50 筆
+                        {settledTrades != null ? `${settledTrades} / 50 筆` : '待連線 /paper.json'}
                       </span>
                     </div>
                     <WavyProgressBar percent={gateProgressPct} />
@@ -874,7 +887,7 @@ export function App() {
                       </div>
                       <span className="inline-flex items-center gap-1.5 tabular-nums text-[12.5px] font-medium text-slate-900 dark:text-white">
                         <span className="h-2 w-2 rounded-full bg-[#10B981] shadow-[0_0_8px_rgba(16,185,129,0.55)]" />
-                        {liveData?.feed_health?.binance_age_ms && liveData.feed_health.binance_age_ms >= 0
+                        {liveData?.feed_health?.binance_age_ms !== undefined && liveData.feed_health.binance_age_ms >= 0
                           ? liveData.feed_health.binance_age_ms
                           : binanceMs}{' '}
                         ms
@@ -892,7 +905,7 @@ export function App() {
                       </div>
                       <span className="inline-flex items-center gap-1.5 tabular-nums text-[12.5px] font-medium text-slate-900 dark:text-white">
                         <span className="h-2 w-2 rounded-full bg-[#10B981] shadow-[0_0_8px_rgba(16,185,129,0.55)]" />
-                        {liveData?.feed_health?.coinbase_age_ms && liveData.feed_health.coinbase_age_ms >= 0
+                        {liveData?.feed_health?.coinbase_age_ms !== undefined && liveData.feed_health.coinbase_age_ms >= 0
                           ? liveData.feed_health.coinbase_age_ms
                           : coinbaseMs}{' '}
                         ms
@@ -907,7 +920,7 @@ export function App() {
                     <div className="mb-3 flex items-center justify-between">
                       <span className="flex items-center gap-1.5 text-[13px] font-medium text-slate-500 dark:text-[#8B92A5]">
                         <Wallet className="h-3.5 w-3.5" strokeWidth={1.9} />
-                        影子帳戶本金
+                        影子帳戶本金（方案 C）
                       </span>
                       <ChevronRight
                         className="h-4 w-4 text-slate-400 dark:text-[#8B92A5]"
@@ -915,9 +928,9 @@ export function App() {
                       />
                     </div>
                     <div className="tabular-nums text-[24px] font-bold tracking-[-0.02em] text-slate-900 dark:text-white">
-                      ${bankroll.toFixed(2)}
+                      {bankroll != null ? `$${bankroll.toFixed(2)}` : '--'}
                       <span className="ml-1.5 text-[12.5px] font-medium text-slate-500 dark:text-[#8B92A5]">
-                        USD
+                        {bankroll != null ? 'USD' : '待連線'}
                       </span>
                     </div>
                   </div>
@@ -926,22 +939,22 @@ export function App() {
                     <div className="flex h-[6px] w-full overflow-hidden rounded-full bg-slate-900/[0.08] dark:bg-white/[0.08]">
                       <div
                         className="h-full bg-[#3B82F6] transition-all duration-300"
-                        style={{ width: '96%' }}
+                        style={{ width: bankroll != null ? '96%' : '0%' }}
                       />
                       <div
                         className="h-full bg-[#94A3B8] transition-all duration-300 dark:bg-[#64748B]"
-                        style={{ width: '4%' }}
+                        style={{ width: bankroll != null ? '4%' : '0%' }}
                       />
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
                       <span className="inline-flex items-center gap-1.5 tabular-nums">
                         <span className="h-2 w-2 rounded-full bg-[#3B82F6]" />
-                        可用 ${availableUsd.toFixed(2)}
+                        可用 {availableUsd != null ? `$${availableUsd.toFixed(2)}` : '--'}
                       </span>
                       <span className="inline-flex items-center gap-1.5 tabular-nums">
                         <span className="h-2 w-2 rounded-full bg-[#94A3B8] dark:bg-[#64748B]" />
-                        單場上限 ${exposureUsd.toFixed(2)}
+                        單場上限 {exposureUsd != null ? `$${exposureUsd.toFixed(2)}` : '--'}
                       </span>
                     </div>
                   </div>
@@ -950,21 +963,21 @@ export function App() {
 
               {/* Row 4: 2 Equal Columns */}
               <section
-                aria-label="影子績效與狀態桶"
+                aria-label="方案 C 績效與狀態桶"
                 className="grid grid-cols-1 gap-3.5 lg:grid-cols-2 lg:gap-4"
               >
                 <div className="bento-card grid min-h-[112px] grid-cols-3 divide-x divide-slate-900/[0.07] px-2 py-5 dark:divide-white/[0.06]">
                   <div className="flex flex-col items-center justify-center gap-1">
                     <span className="tabular-nums text-[28px] font-bold leading-tight tracking-[-0.025em] text-slate-900 dark:text-white">
-                      {settledTrades}
+                      {settledTrades ?? '--'}
                     </span>
                     <span className="text-[12.5px] text-slate-500 dark:text-[#8B92A5]">
-                      累計成交
+                      方案 C 成交
                     </span>
                   </div>
                   <div className="flex flex-col items-center justify-center gap-1">
                     <span className="tabular-nums text-[28px] font-bold leading-tight tracking-[-0.025em] text-slate-900 dark:text-white">
-                      {blockedSignals}
+                      {blockedSignals ?? '--'}
                     </span>
                     <span className="text-[12.5px] text-slate-500 dark:text-[#8B92A5]">
                       攔截毒流
@@ -972,7 +985,7 @@ export function App() {
                   </div>
                   <div className="flex flex-col items-center justify-center gap-1">
                     <span className="tabular-nums text-[28px] font-bold leading-tight tracking-[-0.025em] text-slate-900 dark:text-white">
-                      {dailyDrawdownPct.toFixed(1)}%
+                      {dailyDrawdownPct != null ? `${dailyDrawdownPct.toFixed(1)}%` : '--'}
                     </span>
                     <span className="text-[12.5px] text-slate-500 dark:text-[#8B92A5]">
                       當日回撤
@@ -988,7 +1001,7 @@ export function App() {
                   <div className="flex items-center justify-between">
                     <span className="flex items-center gap-1.5 text-[13px] font-medium text-slate-500 dark:text-[#8B92A5]">
                       <Layers className="h-3.5 w-3.5" strokeWidth={1.9} />
-                      6 狀態桶 Contextual Bandit
+                      方案 C 狀態桶（6 個分類）
                     </span>
                     <ChevronRight
                       className="h-4 w-4 text-slate-400 dark:text-[#8B92A5]"
@@ -996,21 +1009,30 @@ export function App() {
                     />
                   </div>
 
-                  <div className="flex items-end justify-between">
+                  <div className="flex flex-wrap items-end justify-between gap-2">
                     <span className="tabular-nums text-[26px] font-bold leading-none tracking-[-0.02em] text-slate-900 dark:text-white">
-                      6{' '}
+                      {liveBuckets ? liveBuckets.length : '--'}{' '}
                       <span className="text-[15px] font-medium text-slate-500 dark:text-[#8B92A5]">
                         桶
                       </span>
                     </span>
-                    <div className="flex items-center gap-2">
-                      <span className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#10B981]/25 bg-[#10B981]/[0.12] px-2.5 text-[12px] font-semibold text-[#059669] dark:text-[#34D399]">
-                        放行 {allowCount}
+                    {liveBuckets ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#10B981]/25 bg-[#10B981]/[0.12] px-2.5 text-[12px] font-semibold text-[#059669] dark:text-[#34D399]">
+                          放行 {allowCount}
+                        </span>
+                        <span className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-500/25 bg-amber-500/[0.12] px-2.5 text-[12px] font-semibold text-amber-600 dark:text-amber-400">
+                          降倉 {throttleCount}
+                        </span>
+                        <span className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-500/25 bg-rose-500/[0.12] px-2.5 text-[12px] font-semibold text-rose-500 dark:text-rose-400">
+                          封禁 {banCount}
+                        </span>
+                      </div>
+                    ) : (
+                      <span className="inline-flex h-8 items-center rounded-lg border border-slate-900/[0.08] bg-slate-900/[0.04] px-2.5 text-[12px] font-medium text-slate-500 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-[#8B92A5]">
+                        {apiError ? '連線失敗' : '待連線 /paper.json'}
                       </span>
-                      <span className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-500/25 bg-rose-500/[0.12] px-2.5 text-[12px] font-semibold text-rose-500 dark:text-rose-400">
-                        封禁 {banCount}
-                      </span>
-                    </div>
+                    )}
                   </div>
                 </button>
               </section>
@@ -1046,71 +1068,199 @@ export function App() {
               </section>
             </div>
           ) : activeTab === 'connections' ? (
-            <ShadowPaperPanel />
+            <ShadowPaperPanel
+              apiBase={apiBase}
+              data={liveData}
+              error={apiError}
+              loading={apiLoading}
+              liveSync={liveSync}
+              lastUpdatedTs={lastUpdatedTs}
+              onSaveApiBase={handleSaveApiBase}
+              onRefresh={() => fetchPaperSnapshot(apiBase)}
+              onToggleLiveSync={setLiveSync}
+            />
           ) : activeTab === 'proxies' ? (
-            <div className="bento-card overflow-x-auto p-5">
-              <h2 className="mb-3 text-[16px] font-semibold text-slate-900 dark:text-white">
-                6 狀態桶 Contextual Bandit（軟封禁規則）
-              </h2>
-              <p className="mb-4 text-[13px] text-slate-500 dark:text-[#8B92A5]">
-                依波動率分位數 × 剩餘時間切分。綠燈（W_k ≥ 0.7）放行、黃燈（0.4–0.7）拉寬門檻並按 W_k² 降倉、紅燈（&lt; 0.4）軟封禁轉背景 Shadow Probe。
-              </p>
-              <table className="w-full min-w-[520px] text-left text-[13px]">
-                <thead>
-                  <tr className="border-b border-slate-900/[0.08] text-slate-500 dark:border-white/[0.06] dark:text-[#8B92A5]">
-                    <th className="py-2.5 font-medium">桶 ID</th>
-                    <th className="py-2.5 font-medium">波動分位</th>
-                    <th className="py-2.5 font-medium">剩餘時間</th>
-                    <th className="py-2.5 font-medium">W_k</th>
-                    <th className="py-2.5 font-medium">狀態</th>
-                    <th className="py-2.5 font-medium">有效 Min_Edge</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-900/[0.05] tabular-nums dark:divide-white/[0.05]">
-                  {SIM_BUCKETS.map((b) => (
-                    <tr key={b.bucket_id}>
-                      <td className="py-2.5 font-medium">{b.bucket_id}</td>
-                      <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">{b.vol}</td>
-                      <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">{b.time}</td>
-                      <td className="py-2.5 font-semibold">{b.w_k.toFixed(2)}</td>
-                      <td className="py-2.5">
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                            b.state === 'ALLOW'
-                              ? 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]'
-                              : b.state === 'THROTTLE'
-                                ? 'bg-amber-500/[0.15] text-amber-600 dark:text-amber-400'
-                                : 'bg-rose-500/[0.14] text-rose-500 dark:text-rose-400'
-                          }`}
-                        >
-                          {b.state}
-                        </span>
-                      </td>
-                      <td className="py-2.5">{b.edge.toFixed(2)}%</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="flex flex-col gap-4">
+              <div className="bento-card flex flex-wrap items-start justify-between gap-3 p-5">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-[16px] font-semibold text-slate-900 dark:text-white">
+                      方案 C 狀態桶（6 個波動 × 時間分類）
+                    </h2>
+                    <span className="rounded-full bg-[#3B82F6]/[0.14] px-2.5 py-0.5 text-[11px] font-semibold text-[#2563EB] dark:bg-[#3B82F6]/[0.18] dark:text-[#60A5FA]">
+                      即時讀取 /paper.json
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-[13px] text-slate-500 dark:text-[#8B92A5]">
+                    呢 6 個狀態桶全部屬於「方案 C」主帳本，按波動率分位數 × 剩餘時間調節門檻／軟封禁，唔係 6 套獨立策略。綠燈（W_k ≥ 0.7）放行、黃燈（0.4–0.7）拉寬門檻並按 W_k² 降倉、紅燈（&lt; 0.4）軟封禁轉背景純探針。
+                  </p>
+                  {lastUpdatedTs && liveBuckets && (
+                    <div className="tabular-nums mt-1.5 text-[11.5px] text-slate-400 dark:text-[#8B92A5]">
+                      上次同步：{new Date(lastUpdatedTs).toLocaleTimeString('zh-Hant', { hour12: false })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  {apiBase && (
+                    <button
+                      type="button"
+                      onClick={() => fetchPaperSnapshot(apiBase)}
+                      className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-slate-900/[0.08] px-3 text-[12.5px] font-medium text-slate-600 transition-colors hover:bg-slate-900/[0.05] dark:border-white/[0.08] dark:text-[#CBD5E1] dark:hover:bg-white/[0.06]"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${apiLoading ? 'animate-spin text-[#3B82F6]' : ''}`}
+                      />
+                      重新整理
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('connections')}
+                    className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-[#3B82F6]/[0.12] px-3 text-[12.5px] font-medium text-[#2563EB] transition-colors hover:bg-[#3B82F6]/[0.18] dark:text-[#60A5FA]"
+                  >
+                    <Link2 className="h-3.5 w-3.5" />
+                    連線設定
+                  </button>
+                </div>
+              </div>
+
+              {!apiBase ? (
+                <div className="bento-card flex flex-col items-center justify-center gap-2.5 p-10 text-center">
+                  <Link2 className="h-8 w-8 text-[#3B82F6]" />
+                  <div className="text-[15px] font-semibold text-slate-900 dark:text-white">
+                    尚未設定影子後端網址
+                  </div>
+                  <p className="max-w-md text-[13px] text-slate-500 dark:text-[#8B92A5]">
+                    狀態桶頁已停用寫死嘅示範數字，只會顯示後端 <code className="rounded bg-slate-900/[0.06] px-1.5 py-0.5 text-[12px] dark:bg-white/[0.08]">/paper.json</code> 嘅即時 <code className="rounded bg-slate-900/[0.06] px-1.5 py-0.5 text-[12px] dark:bg-white/[0.08]">buckets</code>。請先前往「影子帳本」設定後端網址。
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('connections')}
+                    className="mt-1 cursor-pointer rounded-xl bg-[#3B82F6] px-4 py-2 text-[13px] font-medium text-white shadow-[0_2px_10px_rgba(59,130,246,0.35)] hover:bg-[#4F90F8]"
+                  >
+                    前往設定連線
+                  </button>
+                </div>
+              ) : !liveSync && !liveBuckets ? (
+                <div className="bento-card flex flex-wrap items-center justify-between gap-3 p-5 text-[13px] text-slate-600 dark:text-[#CBD5E1]">
+                  <span>自動同步 /paper.json 已暫停，暫時未讀取最新狀態桶數據。</span>
+                  <button
+                    type="button"
+                    onClick={() => setLiveSync(true)}
+                    className="cursor-pointer rounded-xl bg-[#3B82F6] px-3.5 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#4F90F8]"
+                  >
+                    恢復即時同步
+                  </button>
+                </div>
+              ) : apiError ? (
+                <div className="bento-card flex flex-wrap items-center justify-between gap-3 border-amber-500/30 p-5 text-[13px] text-amber-600 dark:text-amber-400">
+                  <div className="flex items-center gap-2.5">
+                    <AlertTriangle className="h-5 w-5 shrink-0" />
+                    <span>無法讀取 /paper.json 狀態桶數據（{apiError}）。為免誤導，頁面唔會顯示示範數字。</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => fetchPaperSnapshot(apiBase)}
+                    className="cursor-pointer rounded-lg border border-amber-500/30 px-3 py-1.5 text-[12px] font-medium hover:bg-amber-500/10"
+                  >
+                    重試
+                  </button>
+                </div>
+              ) : !liveBuckets ? (
+                <div className="bento-card flex items-center justify-center gap-2 p-10 text-[13px] text-slate-500 dark:text-[#8B92A5]">
+                  <RefreshCw className="h-4 w-4 animate-spin text-[#3B82F6]" />
+                  <span>正在讀取 /paper.json 即時狀態桶數據…</span>
+                </div>
+              ) : liveBuckets.length === 0 ? (
+                <div className="bento-card p-8 text-center text-[13px] text-slate-500 dark:text-[#8B92A5]">
+                  後端 <code className="rounded bg-slate-900/[0.06] px-1.5 py-0.5 text-[12px] dark:bg-white/[0.08]">/paper.json</code> 目前回傳咗 0 個狀態桶紀錄。
+                </div>
+              ) : (
+                <div className="bento-card overflow-x-auto p-5">
+                  <div className="mb-3 flex flex-wrap items-center gap-2 text-[12px]">
+                    <span className="rounded-full bg-[#10B981]/[0.14] px-2.5 py-0.5 font-semibold text-[#059669] dark:text-[#34D399]">
+                      ALLOW 放行：{allowCount}
+                    </span>
+                    <span className="rounded-full bg-amber-500/[0.15] px-2.5 py-0.5 font-semibold text-amber-600 dark:text-amber-400">
+                      THROTTLE 降倉：{throttleCount}
+                    </span>
+                    <span className="rounded-full bg-rose-500/[0.14] px-2.5 py-0.5 font-semibold text-rose-500 dark:text-rose-400">
+                      SOFT_BAN 軟封禁：{banCount}
+                    </span>
+                  </div>
+
+                  <table className="w-full min-w-[580px] text-left text-[13px]">
+                    <thead>
+                      <tr className="border-b border-slate-900/[0.08] text-slate-500 dark:border-white/[0.06] dark:text-[#8B92A5]">
+                        <th className="py-2.5 font-medium">桶 ID</th>
+                        <th className="py-2.5 font-medium">波動分位</th>
+                        <th className="py-2.5 font-medium">剩餘時間</th>
+                        <th className="py-2.5 font-medium">W_k</th>
+                        <th className="py-2.5 font-medium">狀態</th>
+                        <th className="py-2.5 font-medium">有效 Min_Edge</th>
+                        <th className="py-2.5 font-medium">樣本 / 探針</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-900/[0.05] tabular-nums dark:divide-white/[0.05]">
+                      {liveBuckets.map((b) => (
+                        <tr key={b.bucket_id}>
+                          <td className="py-2.5 font-medium">{b.bucket_id}</td>
+                          <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">
+                            {b.vol_regime || '--'}
+                          </td>
+                          <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">
+                            {b.time_regime || '--'}
+                          </td>
+                          <td className="py-2.5 font-semibold">{b.w_k.toFixed(2)}</td>
+                          <td className="py-2.5">
+                            <span
+                              className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                b.state === 'ALLOW'
+                                  ? 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]'
+                                  : b.state === 'THROTTLE'
+                                    ? 'bg-amber-500/[0.15] text-amber-600 dark:text-amber-400'
+                                    : 'bg-rose-500/[0.14] text-rose-500 dark:text-rose-400'
+                              }`}
+                            >
+                              {BUCKET_STATE_LABELS[b.state] || b.state}
+                            </span>
+                          </td>
+                          <td className="py-2.5">{(b.min_edge_k * 100).toFixed(2)}%</td>
+                          <td className="py-2.5">
+                            {b.sample_count} / {b.probe_count ?? 0}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           ) : activeTab === 'config' ? (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {[
-                ['Late-Window 進場時間', 'T ∈ [16s, 90s]（≤15s 禁開倉）'],
-                ['目標賣一價區間', '$0.15 – $0.94（TWAP60 價值區）'],
-                ['Student-t 自由度', 'ν = 5.0（範圍 3–5）'],
-                ['EWMA 波動率混合', 'λ = 0.96（30% 快 + 70% 10m）'],
-                ['基準安全邊際 Base_Edge', '3.00%（扣費與滑點後淨 EV）'],
-                ['分數凱利 / 分層上限', '0.18 × f*（價值 2% / 高勝率 4%）'],
-                ['擬真執行延遲', '隨機 150 – 250 ms + Book Walking'],
-                ['Hard Watchdog 熔斷', '日回撤 ≥ 3.5% 或連虧 ≥ 5 輪'],
-              ].map(([k, v]) => (
-                <div key={k} className="bento-card flex items-center justify-between p-5">
-                  <span className="text-[13.5px] text-slate-500 dark:text-[#8B92A5]">{k}</span>
-                  <span className="tabular-nums text-[13.5px] font-semibold text-slate-900 dark:text-white">
-                    {v}
-                  </span>
-                </div>
-              ))}
+            <div className="flex flex-col gap-4">
+              <div className="bento-card px-5 py-3.5 text-[13px] text-slate-500 dark:text-[#8B92A5]">
+                以下參數適用於目前運行中嘅 <strong className="font-semibold text-slate-900 dark:text-white">方案 C（主帳本）</strong>；方案 B 僅為無軟封禁／熔斷嘅對照帳本。
+              </div>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {[
+                  ['Late-Window 進場時間', 'T ∈ [16s, 90s]（≤15s 禁開倉）'],
+                  ['目標賣一價區間', '$0.15 – $0.94（TWAP60 價值區）'],
+                  ['Student-t 自由度', 'ν = 5.0（範圍 3–5）'],
+                  ['EWMA 波動率混合', 'λ = 0.96（30% 快 + 70% 10m）'],
+                  ['基準安全邊際 Base_Edge', '3.00%（扣費與滑點後淨 EV）'],
+                  ['分數凱利 / 分層上限', '0.18 × f*（價值 2% / 高勝率 4%）'],
+                  ['擬真執行延遲', '隨機 150 – 250 ms + Book Walking'],
+                  ['Hard Watchdog 熔斷', '日回撤 ≥ 3.5% 或連虧 ≥ 5 輪'],
+                ].map(([k, v]) => (
+                  <div key={k} className="bento-card flex items-center justify-between p-5">
+                    <span className="text-[13.5px] text-slate-500 dark:text-[#8B92A5]">{k}</span>
+                    <span className="tabular-nums text-[13.5px] font-semibold text-slate-900 dark:text-white">
+                      {v}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           ) : (
             <div className="bento-card flex flex-col gap-3 p-6">
@@ -1118,7 +1268,7 @@ export function App() {
                 Python 離線 Platt Scaling 校準指令
               </h2>
               <p className="text-[13px] text-slate-500 dark:text-[#8B92A5]">
-                當 Fly.io 影子資料庫累積 ≥ 30 筆已結算交易後，可執行以下指令產出校準檔 <code className="rounded bg-slate-900/[0.06] px-1.5 py-0.5 dark:bg-white/[0.08]">calibration.json</code>：
+                當影子資料庫累積 ≥ 30 筆已結算交易後，可執行以下指令產出校準檔 <code className="rounded bg-slate-900/[0.06] px-1.5 py-0.5 dark:bg-white/[0.08]">calibration.json</code>：
               </p>
               <pre className="overflow-x-auto rounded-xl bg-slate-900 p-4 text-[12.5px] text-slate-100 dark:bg-[#0B0D13]">
                 python3 scripts/calibrate_platt.py --db /data/shadow.db --out /data/calibration.json

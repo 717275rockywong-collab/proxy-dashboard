@@ -23,7 +23,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'dashboard', label: '總覽', icon: LayoutDashboard },
   { id: 'connections', label: '影子帳本', icon: Activity },
-  { id: 'proxies', label: '策略桶', icon: Globe },
+  { id: 'proxies', label: '狀態桶', icon: Globe },
   { id: 'config', label: '風控參數', icon: FileSliders },
   { id: 'tools', label: '離線校準', icon: Wrench },
 ];
