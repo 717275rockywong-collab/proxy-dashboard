@@ -16,7 +16,8 @@ import {
   RefreshCw,
   Route,
   Shield,
-  SlidersHorizontal,
+  ShieldAlert,
+  ShieldCheck,
   Sun,
   Wallet,
 } from 'lucide-react';
@@ -34,40 +35,11 @@ import type { BucketState, PaperPayload } from './types/paper';
 
 type ThemeMode = 'dark' | 'light';
 
-const INITIAL_UP_SERIES = [
-  0.81, 0.82, 0.81, 0.83, 0.84, 0.83, 0.85, 0.84, 0.86, 0.85, 0.87, 0.86,
-  0.87, 0.88, 0.86, 0.87, 0.86,
-];
-
-const INITIAL_DOWN_SERIES = [
-  0.20, 0.19, 0.20, 0.18, 0.17, 0.18, 0.16, 0.17, 0.15, 0.16, 0.14, 0.15,
-  0.14, 0.13, 0.15, 0.14, 0.15,
-];
-
-function buildInitialProbTrend(): TrafficPoint[] {
-  const points: TrafficPoint[] = [];
-  for (let i = 0; i < 32; i++) {
-    const up = 83 + Math.sin(i * 0.34) * 4.5 + Math.cos(i * 0.18) * 2.2;
-    const down = 100 - up;
-    points.push({
-      time: `${i}s`,
-      upload: Number(Math.max(55, Math.min(95, up)).toFixed(1)),
-      download: Number(Math.max(5, Math.min(45, down)).toFixed(1)),
-    });
-  }
-  points[points.length - 1] = { time: 'now', upload: 89.8, download: 10.2 };
-  return points;
-}
-
 function formatCountdown(totalSeconds: number): string {
   const clamped = Math.max(0, Math.floor(totalSeconds));
   const mins = Math.floor(clamped / 60);
   const secs = clamped % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-}
-
-function clamp(val: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, val));
 }
 
 const BUCKET_STATE_LABELS: Record<BucketState, string> = {
@@ -109,10 +81,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTabId>('dashboard');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
-  // Engine preview & live sync states (always Plan C; no strategy-switching control)
-  const [isRunning, setIsRunning] = useState(true);
-  const [autoEval, setAutoEval] = useState(true);
-  const [watchdogEnabled, setWatchdogEnabled] = useState(true);
+  // Live /paper.json polling toggle (strictly read-only; never controls backend trading)
   const [liveSync, setLiveSync] = useState(true);
 
   // Shared live /paper.json state across Overview, ShadowPaperPanel, and Buckets tab
@@ -122,22 +91,17 @@ export function App() {
   const [apiLoading, setApiLoading] = useState<boolean>(false);
   const [lastUpdatedTs, setLastUpdatedTs] = useState<number | null>(null);
   const requestIdRef = useRef(0);
+  const lastEvalTsRef = useRef<number | null>(null);
 
-  // Live or preview Polymarket BTC 5m display metrics
-  const [windowRemaining, setWindowRemaining] = useState(48);
-  const [strikeK, setStrikeK] = useState(96420.5);
-  const [spotPrice, setSpotPrice] = useState(96518.2);
-  const [upAsk, setUpAsk] = useState(0.86);
-  const [downAsk, setDownAsk] = useState(0.15);
-  const [upFairProb, setUpFairProb] = useState(90.4);
-  const [upSeries, setUpSeries] = useState<number[]>(INITIAL_UP_SERIES);
-  const [downSeries, setDownSeries] = useState<number[]>(INITIAL_DOWN_SERIES);
-  const [trendData, setTrendData] = useState<TrafficPoint[]>(buildInitialProbTrend);
+  // Strictly real sampled history from /paper.json (no fabricated fallback numbers)
+  const [windowRemaining, setWindowRemaining] = useState<number | null>(null);
+  const [upSeries, setUpSeries] = useState<number[]>([]);
+  const [downSeries, setDownSeries] = useState<number[]>([]);
+  const [trendData, setTrendData] = useState<TrafficPoint[]>([]);
 
-  // Exchange latency & UI feedback
-  const [binanceMs, setBinanceMs] = useState(42);
-  const [coinbaseMs, setCoinbaseMs] = useState(58);
+  // UI feedback
   const [copiedApi, setCopiedApi] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [refreshingGate, setRefreshingGate] = useState(false);
 
   // Sync theme class, localStorage, and mobile theme-color meta
@@ -166,10 +130,15 @@ export function App() {
     const cleaned = base.trim().replace(/\/+$/, '');
     if (!cleaned) {
       requestIdRef.current += 1;
+      lastEvalTsRef.current = null;
       setLiveData(null);
       setApiError(null);
       setApiLoading(false);
       setLastUpdatedTs(null);
+      setWindowRemaining(null);
+      setUpSeries([]);
+      setDownSeries([]);
+      setTrendData([]);
       return;
     }
 
@@ -186,13 +155,42 @@ export function App() {
       setLiveData(json);
       setApiError(null);
       setLastUpdatedTs(Date.now());
-      if (json.spot_mid && json.spot_mid > 0) setSpotPrice(json.spot_mid);
-      if (json.active_window?.strike_k) setStrikeK(json.active_window.strike_k);
+
       if (typeof json.active_window?.time_remaining_s === 'number') {
         setWindowRemaining(json.active_window.time_remaining_s);
+      } else {
+        setWindowRemaining(null);
       }
-      if (json.active_window?.up_best_ask) setUpAsk(json.active_window.up_best_ask);
-      if (json.active_window?.down_best_ask) setDownAsk(json.active_window.down_best_ask);
+
+      const ev = json.last_eval;
+      const evalKey = typeof ev?.eval_ts === 'number' ? ev.eval_ts : null;
+      const isNewSample = evalKey == null || evalKey !== lastEvalTsRef.current;
+      if (isNewSample) {
+        if (evalKey != null) {
+          lastEvalTsRef.current = evalKey;
+        }
+        const upPx = ev?.up_best_ask ?? json.active_window?.up_best_ask;
+        const dnPx = ev?.dn_best_ask ?? json.active_window?.down_best_ask;
+        if (typeof upPx === 'number' && upPx > 0) {
+          setUpSeries((prev) => [...prev.slice(-23), upPx]);
+        }
+        if (typeof dnPx === 'number' && dnPx > 0) {
+          setDownSeries((prev) => [...prev.slice(-23), dnPx]);
+        }
+        if (typeof ev?.up_p_fair === 'number' && typeof ev?.dn_p_fair === 'number') {
+          const tsLabel = new Date(
+            evalKey != null ? evalKey * 1000 : Date.now()
+          ).toLocaleTimeString('zh-Hant', { hour12: false });
+          setTrendData((prev) => [
+            ...prev.slice(-39),
+            {
+              time: tsLabel,
+              upload: Number((ev.up_p_fair * 100).toFixed(1)),
+              download: Number((ev.dn_p_fair * 100).toFixed(1)),
+            },
+          ]);
+        }
+      }
     } catch (err) {
       if (reqId !== requestIdRef.current) return;
       setLiveData(null);
@@ -206,6 +204,11 @@ export function App() {
 
   const handleSaveApiBase = useCallback((url: string) => {
     const cleaned = url.trim().replace(/\/+$/, '');
+    lastEvalTsRef.current = null;
+    setUpSeries([]);
+    setDownSeries([]);
+    setTrendData([]);
+    setWindowRemaining(null);
     setApiBase(cleaned);
     try {
       window.localStorage.setItem('shadow_api_url', cleaned);
@@ -218,9 +221,12 @@ export function App() {
   useEffect(() => {
     if (!apiBase || !liveSync) {
       requestIdRef.current += 1;
-      setLiveData(null);
-      setApiError(null);
       setApiLoading(false);
+      if (!apiBase) {
+        setLiveData(null);
+        setApiError(null);
+        setWindowRemaining(null);
+      }
       return;
     }
     fetchPaperSnapshot(apiBase);
@@ -232,48 +238,14 @@ export function App() {
     };
   }, [apiBase, liveSync, fetchPaperSnapshot]);
 
-  // Smooth 1-second preview tick (only affects curve/countdown when not live)
+  // Smooth 1-second local countdown decrement strictly from live window remaining
   useEffect(() => {
-    if (!isRunning) return;
-
+    if (!liveSync || liveData?.active_window?.time_remaining_s === undefined) return;
     const timer = window.setInterval(() => {
-      setWindowRemaining((prev) => {
-        if (liveData?.active_window?.time_remaining_s !== undefined) {
-          return Math.max(0, prev - 1);
-        }
-        return prev <= 1 ? 89 : prev - 1;
-      });
-
-      if (!liveData) {
-        setSpotPrice((p) => Number((p + (Math.random() - 0.49) * 24).toFixed(2)));
-        setUpFairProb((prev) => {
-          const next = Number(clamp(prev + (Math.random() - 0.48) * 1.9, 80.5, 95.8).toFixed(1));
-          const nextUpAsk = Number(clamp(next / 100 - 0.038 + (Math.random() - 0.5) * 0.012, 0.80, 0.94).toFixed(2));
-          const nextDownAsk = Number(clamp(1.01 - nextUpAsk, 0.07, 0.21).toFixed(2));
-          setUpAsk(nextUpAsk);
-          setDownAsk(nextDownAsk);
-          setUpSeries((s) => [...s.slice(1), nextUpAsk]);
-          setDownSeries((s) => [...s.slice(1), nextDownAsk]);
-          setTrendData((t) => [
-            ...t.slice(1),
-            {
-              time: new Date().toLocaleTimeString('zh-Hant', { hour12: false }),
-              upload: next,
-              download: Number((100 - next).toFixed(1)),
-            },
-          ]);
-          return next;
-        });
-      }
-
-      if (Math.random() < 0.35) {
-        setBinanceMs((m) => clamp(m + Math.floor((Math.random() - 0.5) * 10), 28, 72));
-        setCoinbaseMs((m) => clamp(m + Math.floor((Math.random() - 0.5) * 12), 38, 92));
-      }
+      setWindowRemaining((prev) => (prev != null ? Math.max(0, prev - 1) : null));
     }, 1000);
-
     return () => window.clearInterval(timer);
-  }, [isRunning, liveData]);
+  }, [liveSync, liveData?.active_window?.time_remaining_s]);
 
   const toggleTheme = () => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
@@ -296,8 +268,6 @@ export function App() {
     setCopiedApi(true);
     window.setTimeout(() => setCopiedApi(false), 1800);
   };
-
-  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
 
   const handleCopyCmd = async (id: string, text: string) => {
     try {
@@ -325,7 +295,7 @@ export function App() {
     window.setTimeout(() => setRefreshingGate(false), 750);
   };
 
-  // Derived Plan C metrics strictly from live /paper.json (no fabricated fallback numbers)
+  // Derived Plan C metrics strictly from live /paper.json (zero fabricated fallback numbers)
   const bankroll = liveData?.plan_c?.bankroll ?? null;
   const peakBankroll =
     typeof liveData?.watchdog?.daily_peak_bankroll === 'number' &&
@@ -342,6 +312,38 @@ export function App() {
     : evalReason.startsWith('STRIKE_K_UNVERIFIED')
       ? { label: '基準價未驗證跳過', detail: evalReason, tone: 'amber' as const }
       : null;
+
+  const spotPrice =
+    typeof liveData?.spot_mid === 'number' && liveData.spot_mid > 0
+      ? liveData.spot_mid
+      : null;
+  const strikeK =
+    typeof liveData?.active_window?.strike_k === 'number' && liveData.active_window.strike_k > 0
+      ? liveData.active_window.strike_k
+      : typeof liveData?.last_eval?.strike_k === 'number' && liveData.last_eval.strike_k > 0
+        ? liveData.last_eval.strike_k
+        : null;
+  const upAsk =
+    liveData?.active_window?.up_best_ask ?? liveData?.last_eval?.up_best_ask ?? null;
+  const downAsk =
+    liveData?.active_window?.down_best_ask ?? liveData?.last_eval?.dn_best_ask ?? null;
+  const upFairProbPct =
+    typeof liveData?.last_eval?.up_p_fair === 'number'
+      ? liveData.last_eval.up_p_fair * 100
+      : null;
+  const downFairProbPct =
+    typeof liveData?.last_eval?.dn_p_fair === 'number'
+      ? liveData.last_eval.dn_p_fair * 100
+      : null;
+  const upEvPct =
+    typeof liveData?.last_eval?.up_ev === 'number'
+      ? liveData.last_eval.up_ev * 100
+      : null;
+  const downEvPct =
+    typeof liveData?.last_eval?.dn_ev === 'number'
+      ? liveData.last_eval.dn_ev * 100
+      : null;
+
   const settledTrades = liveData?.plan_c?.settled_trades ?? null;
   const blockedSignals = liveData?.plan_c?.blocked_by_bandit ?? null;
   const dailyDrawdownPct = liveData?.watchdog
@@ -349,12 +351,20 @@ export function App() {
     : null;
   const gateProgressPct =
     settledTrades != null ? Math.min(100, Math.round((settledTrades / 50) * 100)) : 0;
-  const feeUp = 0.05 * upAsk * (1 - upAsk);
-  const upEvPct = (upFairProb / 100 - upAsk - feeUp - 0.004) * 100;
-  const exposureUsd = bankroll != null ? Number((bankroll * 0.04).toFixed(2)) : null; // 4% hard Kelly cap
+
+  // Match v5 MAX_EXPOSURE_PCT = 2% (favorites >= $0.70; mid-band < $0.70 is 1%)
+  const exposurePct = 0.02;
+  const exposureUsd =
+    bankroll != null ? Number((bankroll * exposurePct).toFixed(2)) : null;
   const availableUsd =
-    bankroll != null && exposureUsd != null ? Number((bankroll - exposureUsd).toFixed(2)) : null;
-  const inEntryZone = windowRemaining >= 16 && windowRemaining <= 90;
+    bankroll != null && exposureUsd != null
+      ? Number((bankroll - exposureUsd).toFixed(2))
+      : null;
+
+  const inEntryZone =
+    windowRemaining != null && windowRemaining >= 16 && windowRemaining <= 90;
+  const inNoEntryFinal = windowRemaining != null && windowRemaining <= 15;
+  const isPollingActive = Boolean(apiBase && liveSync);
   const liveBuckets = liveData?.buckets ?? null;
   const allowCount = liveBuckets
     ? liveBuckets.filter((b) => b.state === 'ALLOW').length
@@ -365,6 +375,8 @@ export function App() {
   const banCount = liveBuckets
     ? liveBuckets.filter((b) => b.state === 'SOFT_BAN').length
     : null;
+  const fh = liveData?.feed_health ?? null;
+  const wd = liveData?.watchdog ?? null;
 
 
   return (
@@ -405,17 +417,23 @@ export function App() {
 
             <div
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium transition-all duration-200 ${
-                isRunning
+                liveData
                   ? 'bg-[#10B981]/[0.14] text-[#059669] ring-1 ring-[#10B981]/25 dark:bg-[#10B981]/[0.16] dark:text-[#34D399] dark:ring-[#10B981]/30'
-                  : 'bg-[#F59E0B]/[0.14] text-[#D97706] ring-1 ring-[#F59E0B]/25 dark:bg-[#F59E0B]/[0.15] dark:text-[#FBBF24] dark:ring-[#F59E0B]/30'
+                  : apiError
+                    ? 'bg-rose-500/[0.14] text-rose-600 ring-1 ring-rose-500/25 dark:text-rose-300'
+                    : 'bg-[#F59E0B]/[0.14] text-[#D97706] ring-1 ring-[#F59E0B]/25 dark:bg-[#F59E0B]/[0.15] dark:text-[#FBBF24] dark:ring-[#F59E0B]/30'
               }`}
             >
-              {isRunning ? (
+              {liveData ? (
                 <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
+              ) : apiError ? (
+                <AlertTriangle className="h-3.5 w-3.5" strokeWidth={2.2} />
               ) : (
                 <Pause className="h-3.5 w-3.5" strokeWidth={2.3} />
               )}
-              <span>{isRunning ? '影子運行' : '已暫停'}</span>
+              <span>
+                {liveData ? '即時同步' : apiError ? '連線失敗' : apiBase && !liveSync ? '暫停刷新' : '未連線'}
+              </span>
             </div>
           </div>
         </header>
@@ -429,12 +447,12 @@ export function App() {
               </h1>
               <span className="text-[12.5px] font-medium text-slate-500 dark:text-[#8B92A5]">
                 {liveData
-                  ? '目前運行：方案 C（主帳本）· /paper.json 即時連線'
+                  ? `目前運行：方案 C（主帳本）· /paper.json 即時連線${lastUpdatedTs ? `（${new Date(lastUpdatedTs).toLocaleTimeString('zh-Hant', { hour12: false })}）` : ''}`
                   : apiError
                     ? '目前運行：方案 C（主帳本）· 後端連線失敗'
                     : apiBase && !liveSync
-                      ? '目前運行：方案 C（主帳本）· 已暫停同步'
-                      : '目前運行：方案 C（主帳本）· 未連線後端（曲線為展示預覽）'}
+                      ? '目前運行：方案 C（主帳本）· 已暫停自動刷新（後端照常運行）'
+                      : '目前運行：方案 C（主帳本）· 尚未連線 /paper.json（停用假數據）'}
               </span>
             </div>
 
@@ -462,17 +480,29 @@ export function App() {
               <div
                 id="connection-status-badge"
                 className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-all duration-200 ${
-                  isRunning
+                  liveData
                     ? 'bg-[#10B981]/[0.13] text-[#059669] ring-1 ring-[#10B981]/25 dark:bg-[#10B981]/[0.15] dark:text-[#10B981]'
-                    : 'bg-[#F59E0B]/[0.13] text-[#D97706] ring-1 ring-[#F59E0B]/25 dark:bg-[#F59E0B]/[0.14] dark:text-[#F59E0B]'
+                    : apiError
+                      ? 'bg-rose-500/[0.13] text-rose-600 ring-1 ring-rose-500/25 dark:text-rose-300'
+                      : 'bg-[#F59E0B]/[0.13] text-[#D97706] ring-1 ring-[#F59E0B]/25 dark:bg-[#F59E0B]/[0.14] dark:text-[#F59E0B]'
                 }`}
               >
-                {isRunning ? (
+                {liveData ? (
                   <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
+                ) : apiError ? (
+                  <AlertTriangle className="h-3.5 w-3.5" strokeWidth={2.2} />
                 ) : (
                   <Pause className="h-3.5 w-3.5" strokeWidth={2.3} />
                 )}
-                <span>{isRunning ? '運行中：方案 C' : '已暫停'}</span>
+                <span>
+                  {liveData
+                    ? '即時同步：方案 C'
+                    : apiError
+                      ? '後端連線失敗'
+                      : apiBase && !liveSync
+                        ? '已暫停刷新'
+                        : '待連線 /paper.json'}
+                </span>
               </div>
             </div>
           </header>
@@ -488,7 +518,7 @@ export function App() {
                 <div className="bento-card relative col-span-2 flex min-h-[168px] items-center justify-between gap-4 overflow-hidden p-5 sm:min-h-[192px] sm:gap-6 sm:p-6">
                   <div
                     className={`pointer-events-none absolute -right-12 top-1/2 h-52 w-52 -translate-y-1/2 rounded-full transition-opacity duration-500 ${
-                      isRunning ? 'opacity-100' : 'opacity-20'
+                      isPollingActive ? 'opacity-100' : 'opacity-20'
                     }`}
                     style={{
                       background:
@@ -508,19 +538,35 @@ export function App() {
                       </span>
                       <span
                         className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${
-                          isRunning
-                            ? 'bg-[#10B981]/[0.13] text-[#059669] dark:bg-[#10B981]/[0.15] dark:text-[#10B981]'
-                            : 'bg-slate-900/[0.06] text-slate-500 dark:bg-white/[0.08] dark:text-[#8B92A5]'
+                          !liveData
+                            ? 'bg-slate-900/[0.06] text-slate-500 dark:bg-white/[0.08] dark:text-[#8B92A5]'
+                            : inEntryZone
+                              ? 'bg-[#10B981]/[0.13] text-[#059669] dark:bg-[#10B981]/[0.15] dark:text-[#34D399]'
+                              : inNoEntryFinal
+                                ? 'bg-amber-500/[0.14] text-amber-700 dark:text-amber-300'
+                                : 'bg-[#3B82F6]/[0.12] text-[#2563EB] dark:text-[#60A5FA]'
                         }`}
                       >
                         <span
                           className={`h-1.5 w-1.5 rounded-full ${
-                            isRunning
-                              ? 'status-dot-pulse bg-[#10B981]'
-                              : 'bg-slate-400 dark:bg-[#8B92A5]'
+                            !liveData
+                              ? 'bg-slate-400 dark:bg-[#8B92A5]'
+                              : inEntryZone
+                                ? 'status-dot-pulse bg-[#10B981]'
+                                : inNoEntryFinal
+                                  ? 'bg-amber-500'
+                                  : 'bg-[#3B82F6]'
                           }`}
                         />
-                        {isRunning ? (inEntryZone ? '可評估窗口' : '觀望等待') : '已暫停'}
+                        {!liveData
+                          ? apiBase && !liveSync
+                            ? '已暫停刷新'
+                            : '待連線'
+                          : inEntryZone
+                            ? '可評估窗口 (16–90s)'
+                            : inNoEntryFinal
+                              ? '尾段禁開倉 (≤15s)'
+                              : '觀望等待'}
                       </span>
                       {activeGuardAlert && (
                         <span
@@ -588,9 +634,15 @@ export function App() {
                         </span>
                         <span
                           id="window-countdown"
-                          className="tabular-nums text-[14px] font-semibold text-slate-900 dark:text-white"
+                          className={`tabular-nums text-[14px] font-semibold ${
+                            inEntryZone
+                              ? 'text-[#059669] dark:text-[#34D399]'
+                              : inNoEntryFinal
+                                ? 'text-amber-600 dark:text-amber-300'
+                                : 'text-slate-900 dark:text-white'
+                          }`}
                         >
-                          {formatCountdown(windowRemaining)}
+                          {windowRemaining != null ? formatCountdown(windowRemaining) : '--:--'}
                         </span>
                       </div>
                       <div className="flex flex-col gap-0.5">
@@ -598,7 +650,9 @@ export function App() {
                           開盤基準價 K
                         </span>
                         <span className="tabular-nums text-[14px] font-semibold text-slate-900 dark:text-white">
-                          ${strikeK.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          {strikeK != null
+                            ? `$${strikeK.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                            : '--'}
                         </span>
                       </div>
                       <div className="hidden flex-col gap-0.5 sm:flex">
@@ -606,32 +660,39 @@ export function App() {
                           BTC 現貨 S_t
                         </span>
                         <span className="tabular-nums text-[14px] font-semibold text-[#14B8A6] dark:text-[#2DD4BF]">
-                          ${spotPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          {spotPrice != null
+                            ? `$${spotPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                            : '--'}
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Right Large Circular Local Display Pause-Play Button */}
-                  <button
-                    id="power-toggle-btn"
-                    type="button"
-                    onClick={() => setIsRunning((r) => !r)}
-                    aria-label={isRunning ? '暫停本地畫面更新' : '恢復本地畫面更新'}
-                    title={isRunning ? '暫停本地畫面更新（不影響後端）' : '恢復本地畫面更新'}
-                    className={`relative z-10 flex h-[66px] w-[66px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#3B82F6] text-white transition-all duration-200 hover:scale-[1.04] hover:bg-[#4F90F8] active:scale-[0.94] sm:h-[78px] sm:w-[78px] ${
-                      isRunning ? 'power-glow-active' : 'power-glow-paused bg-[#2563EB]/80'
-                    }`}
-                  >
-                    {isRunning ? (
-                      <Pause className="h-7 w-7 fill-white sm:h-8 sm:w-8" strokeWidth={1.8} />
-                    ) : (
-                      <Play
-                        className="ml-0.5 h-7 w-7 fill-white sm:ml-1 sm:h-8 sm:w-8"
-                        strokeWidth={1.8}
-                      />
-                    )}
-                  </button>
+                  {/* Right Refresh Polling Toggle (Explicitly Local UI Sync Only) */}
+                  <div className="relative z-10 flex shrink-0 flex-col items-center gap-1.5">
+                    <button
+                      id="power-toggle-btn"
+                      type="button"
+                      onClick={() => setLiveSync((s) => !s)}
+                      aria-label={liveSync ? '暫停前端自動刷新（不影響後端）' : '恢復前端自動刷新'}
+                      title={liveSync ? '暫停前端自動刷新（不影響後端運行）' : '恢復前端自動刷新'}
+                      className={`flex h-[56px] w-[56px] cursor-pointer items-center justify-center rounded-full bg-[#3B82F6] text-white transition-all duration-200 hover:scale-[1.04] hover:bg-[#4F90F8] active:scale-[0.94] sm:h-[66px] sm:w-[66px] ${
+                        isPollingActive ? 'power-glow-active' : 'power-glow-paused bg-[#2563EB]/80'
+                      }`}
+                    >
+                      {liveSync ? (
+                        <Pause className="h-6 w-6 fill-white sm:h-7 sm:w-7" strokeWidth={1.8} />
+                      ) : (
+                        <Play
+                          className="ml-0.5 h-6 w-6 fill-white sm:ml-1 sm:h-7 sm:w-7"
+                          strokeWidth={1.8}
+                        />
+                      )}
+                    </button>
+                    <span className="whitespace-nowrap text-[10.5px] font-medium text-slate-500 dark:text-[#8B92A5]">
+                      {liveSync ? '暫停刷新' : '恢復刷新'}
+                    </span>
+                  </div>
                 </div>
 
                 {/* UP Contract Card */}
@@ -646,25 +707,27 @@ export function App() {
                         看漲 UP
                       </span>
                       <span className="tabular-nums text-[11px] text-slate-500 dark:text-[#8B92A5] sm:text-[12px]">
-                        模型 {upFairProb.toFixed(1)}%
+                        模型 {upFairProbPct != null ? `${upFairProbPct.toFixed(1)}%` : '--'}
                       </span>
                     </div>
 
                     <div className="tabular-nums text-[24px] font-bold leading-tight tracking-[-0.025em] text-slate-900 dark:text-white sm:text-[28px]">
-                      ${upAsk.toFixed(2)}
+                      {upAsk != null ? `$${upAsk.toFixed(2)}` : '--'}
                       <span className="ml-1 text-[11.5px] font-medium text-slate-500 dark:text-[#8B92A5] sm:ml-1.5 sm:text-[13px]">
                         賣一
                       </span>
                     </div>
                     <div
                       className={`tabular-nums mt-0.5 text-[11.5px] font-medium sm:mt-1 sm:text-[12px] ${
-                        upEvPct > 0
+                        upEvPct != null && upEvPct > 0
                           ? 'text-[#059669] dark:text-[#34D399]'
                           : 'text-slate-500 dark:text-[#8B92A5]'
                       }`}
                     >
-                      預估 EV {upEvPct >= 0 ? '+' : ''}
-                      {upEvPct.toFixed(2)}%
+                      後端 EV{' '}
+                      {upEvPct != null
+                        ? `${upEvPct >= 0 ? '+' : ''}${upEvPct.toFixed(2)}%`
+                        : '--'}
                     </div>
                   </div>
 
@@ -673,7 +736,7 @@ export function App() {
                       data={upSeries}
                       strokeColor="#2DD4BF"
                       gradientId="sparkUploadGrad"
-                      isPaused={!isRunning}
+                      isPaused={!isPollingActive}
                       height={48}
                     />
                   </div>
@@ -691,18 +754,27 @@ export function App() {
                         看跌 DOWN
                       </span>
                       <span className="tabular-nums text-[11px] text-slate-500 dark:text-[#8B92A5] sm:text-[12px]">
-                        模型 {(100 - upFairProb).toFixed(1)}%
+                        模型 {downFairProbPct != null ? `${downFairProbPct.toFixed(1)}%` : '--'}
                       </span>
                     </div>
 
                     <div className="tabular-nums text-[24px] font-bold leading-tight tracking-[-0.025em] text-slate-900 dark:text-white sm:text-[28px]">
-                      ${downAsk.toFixed(2)}
+                      {downAsk != null ? `$${downAsk.toFixed(2)}` : '--'}
                       <span className="ml-1 text-[11.5px] font-medium text-slate-500 dark:text-[#8B92A5] sm:ml-1.5 sm:text-[13px]">
                         賣一
                       </span>
                     </div>
-                    <div className="tabular-nums mt-0.5 text-[11.5px] text-slate-500 dark:text-[#8B92A5] sm:mt-1 sm:text-[12px]">
-                      盤口價差 ${(Math.max(0.01, upAsk + downAsk - 1)).toFixed(2)}
+                    <div
+                      className={`tabular-nums mt-0.5 text-[11.5px] font-medium sm:mt-1 sm:text-[12px] ${
+                        downEvPct != null && downEvPct > 0
+                          ? 'text-[#059669] dark:text-[#34D399]'
+                          : 'text-slate-500 dark:text-[#8B92A5]'
+                      }`}
+                    >
+                      後端 EV{' '}
+                      {downEvPct != null
+                        ? `${downEvPct >= 0 ? '+' : ''}${downEvPct.toFixed(2)}%`
+                        : '--'}
                     </div>
                   </div>
 
@@ -711,7 +783,7 @@ export function App() {
                       data={downSeries}
                       strokeColor="#3B82F6"
                       gradientId="sparkDownloadGrad"
-                      isPaused={!isRunning}
+                      isPaused={!isPollingActive}
                       height={48}
                     />
                   </div>
@@ -720,7 +792,7 @@ export function App() {
 
               {/* Row 2: Read-only Ledger Architecture Strip (2 : 1 : 1) */}
               <section
-                aria-label="帳本架構與本機顯示控制"
+                aria-label="帳本架構與即時防護狀態"
                 className="grid grid-cols-2 gap-3.5 lg:grid-cols-4 lg:gap-4"
               >
                 <div className="bento-card col-span-2 flex min-h-[68px] flex-col justify-center gap-2.5 px-4 py-3.5 sm:px-5">
@@ -757,70 +829,85 @@ export function App() {
                     <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">CLOB WS+REST</span>
                     <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">方差對齊 Student-t</span>
                     <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">市場先驗 α=0.60</span>
-                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">波動驟升暫停</span>
+                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">價格帶 $0.55–$0.94</span>
                   </div>
                 </div>
 
-                <div className="bento-card flex min-h-[68px] flex-col items-start justify-between gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:px-5">
-                  <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-start sm:gap-2.5">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.07] dark:text-[#E5E7EB] sm:h-auto sm:w-auto sm:rounded-none sm:bg-transparent sm:text-slate-400 dark:sm:bg-transparent dark:sm:text-[#8B92A5]">
-                      <SlidersHorizontal
-                        className="h-[17px] w-[17px] sm:h-[18px] sm:w-[18px]"
-                        strokeWidth={1.85}
-                      />
+                {/* Real Read-only Feed/Eval Guard Card */}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('connections')}
+                  className="bento-card flex min-h-[68px] cursor-pointer flex-col items-start justify-center gap-1.5 px-4 py-3.5 text-left sm:px-5"
+                >
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span className="text-[12px] font-medium text-slate-500 dark:text-[#8B92A5]">
+                      行情保護狀態
                     </span>
-                    <span className="hidden text-[14px] font-medium text-slate-700 dark:text-[#E5E7EB] sm:inline">
-                      自動評估
-                    </span>
-                    <div className="sm:hidden">
-                      <ToggleSwitch
-                        checked={autoEval}
-                        onChange={setAutoEval}
-                        ariaLabel="切換自動評估"
-                        size="sm"
-                      />
-                    </div>
+                    {fh ? (
+                      fh.all_healthy ? (
+                        <ShieldCheck className="h-4 w-4 text-[#10B981]" />
+                      ) : (
+                        <ShieldAlert className="h-4 w-4 text-amber-500" />
+                      )
+                    ) : (
+                      <Shield className="h-4 w-4 text-slate-400" />
+                    )}
                   </div>
-                  <span className="text-[13.5px] font-medium text-slate-700 dark:text-[#E5E7EB] sm:hidden">
-                    自動評估
-                  </span>
-                  <div className="hidden sm:block">
-                    <ToggleSwitch
-                      checked={autoEval}
-                      onChange={setAutoEval}
-                      ariaLabel="切換自動評估"
-                    />
+                  <div
+                    className={`text-[14.5px] font-bold ${
+                      !fh
+                        ? 'text-slate-400 dark:text-[#8B92A5]'
+                        : fh.all_healthy
+                          ? 'text-[#059669] dark:text-[#34D399]'
+                          : 'text-amber-600 dark:text-amber-300'
+                    }`}
+                  >
+                    {!fh ? '待連線' : fh.all_healthy ? '三路正常' : fh.status}
                   </div>
-                </div>
+                  <div className="text-[11px] text-slate-500 dark:text-[#8B92A5]">
+                    唯讀狀態 · Fail-Closed
+                  </div>
+                </button>
 
-                <div className="bento-card flex min-h-[68px] flex-col items-start justify-between gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:px-5">
-                  <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-start sm:gap-2.5">
-                    <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#3B82F6] text-white shadow-[0_0_14px_rgba(59,130,246,0.35)] sm:rounded-lg">
-                      <Shield className="h-[16px] w-[16px]" strokeWidth={2} />
+                {/* Real Read-only Hard Watchdog Card */}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('connections')}
+                  className="bento-card flex min-h-[68px] cursor-pointer flex-col items-start justify-center gap-1.5 px-4 py-3.5 text-left sm:px-5"
+                >
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span className="text-[12px] font-medium text-slate-500 dark:text-[#8B92A5]">
+                      Hard Watchdog
                     </span>
-                    <span className="hidden text-[14px] font-medium text-slate-700 dark:text-[#E5E7EB] sm:inline">
-                      硬熔斷保護
+                    <span
+                      className={`flex h-7 w-7 items-center justify-center rounded-lg ${
+                        !wd
+                          ? 'bg-slate-900/[0.06] text-slate-400 dark:bg-white/[0.07]'
+                          : wd.kill_switch_active
+                            ? 'bg-rose-500 text-white shadow-[0_0_12px_rgba(244,63,94,0.35)]'
+                            : 'bg-[#10B981] text-white shadow-[0_0_12px_rgba(16,185,129,0.3)]'
+                      }`}
+                    >
+                      <Shield className="h-[15px] w-[15px]" strokeWidth={2} />
                     </span>
-                    <div className="sm:hidden">
-                      <ToggleSwitch
-                        checked={watchdogEnabled}
-                        onChange={setWatchdogEnabled}
-                        ariaLabel="切換硬熔斷保護"
-                        size="sm"
-                      />
-                    </div>
                   </div>
-                  <span className="text-[13.5px] font-medium text-slate-700 dark:text-[#E5E7EB] sm:hidden">
-                    硬熔斷保護
-                  </span>
-                  <div className="hidden sm:block">
-                    <ToggleSwitch
-                      checked={watchdogEnabled}
-                      onChange={setWatchdogEnabled}
-                      ariaLabel="切換硬熔斷保護"
-                    />
+                  <div
+                    className={`text-[14.5px] font-bold ${
+                      !wd
+                        ? 'text-slate-400 dark:text-[#8B92A5]'
+                        : wd.kill_switch_active
+                          ? 'text-rose-500 dark:text-rose-400'
+                          : 'text-[#059669] dark:text-[#34D399]'
+                    }`}
+                  >
+                    {!wd ? '待連線' : wd.kill_switch_active ? '已觸發熔斷' : '保護中'}
                   </div>
-                </div>
+                  <div className="tabular-nums text-[11px] text-slate-500 dark:text-[#8B92A5]">
+                    {wd
+                      ? `連虧 ${wd.consecutive_losses} / 4 · 回撤 ${(wd.daily_drawdown_pct * 100).toFixed(2)}%`
+                      : '唯讀監控（不可手動關閉）'}
+                  </div>
+                </button>
               </section>
 
               {/* Row 3: 4 Equal Columns */}
@@ -861,7 +948,7 @@ export function App() {
                         : apiError
                           ? '連線失敗'
                           : !liveSync
-                            ? '同步已暫停'
+                            ? '刷新已暫停'
                             : apiBase
                               ? '等待連線'
                               : '未設定網址'}
@@ -886,25 +973,23 @@ export function App() {
                   </div>
                 </div>
 
-                {/* Launch Gate Progress Card (Wavy SVG Bar) */}
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('connections')}
-                  className="bento-card flex cursor-pointer flex-col justify-between gap-4 p-5 text-left"
-                >
+                {/* Launch Gate Progress Card (Accessible non-nested interactive controls) */}
+                <div className="bento-card flex flex-col justify-between gap-4 p-5">
                   <div>
                     <div className="mb-1 flex items-center justify-between">
-                      <span className="text-[13px] font-medium text-slate-500 dark:text-[#8B92A5]">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('connections')}
+                        className="cursor-pointer text-[13px] font-medium text-slate-500 transition-colors hover:text-slate-900 dark:text-[#8B92A5] dark:hover:text-white"
+                      >
                         上線閘門進度
-                      </span>
+                      </button>
                       <div className="flex items-center gap-1 text-slate-400 dark:text-[#8B92A5]">
-                        <span
-                          role="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleRefreshGate();
-                          }}
-                          className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-slate-900/[0.05] hover:text-slate-900 dark:hover:bg-white/[0.06] dark:hover:text-white"
+                        <button
+                          type="button"
+                          onClick={handleRefreshGate}
+                          aria-label="重新整理上線閘門進度"
+                          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-slate-900/[0.05] hover:text-slate-900 dark:hover:bg-white/[0.06] dark:hover:text-white"
                         >
                           <RefreshCw
                             className={`h-3.5 w-3.5 ${
@@ -912,8 +997,15 @@ export function App() {
                             }`}
                             strokeWidth={1.9}
                           />
-                        </span>
-                        <ChevronRight className="h-4 w-4" strokeWidth={1.8} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('connections')}
+                          aria-label="檢視影子帳本詳情"
+                          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-slate-900/[0.05] hover:text-slate-900 dark:hover:bg-white/[0.06] dark:hover:text-white"
+                        >
+                          <ChevronRight className="h-4 w-4" strokeWidth={1.8} />
+                        </button>
                       </div>
                     </div>
                     <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
@@ -921,7 +1013,11 @@ export function App() {
                     </div>
                   </div>
 
-                  <div className="flex flex-col gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('connections')}
+                    className="flex w-full cursor-pointer flex-col gap-2.5 text-left"
+                  >
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="tabular-nums text-[24px] font-bold tracking-[-0.02em] text-slate-900 dark:text-white">
                         {settledTrades != null ? `${gateProgressPct}%` : '--'}
@@ -931,12 +1027,16 @@ export function App() {
                       </span>
                     </div>
                     <WavyProgressBar percent={gateProgressPct} />
-                  </div>
-                </button>
+                  </button>
+                </div>
 
-                {/* Market Feeds Card */}
-                <div className="bento-card flex flex-col justify-between gap-3.5 p-5">
-                  <div className="flex items-center justify-between">
+                {/* Market Feeds Card (Real Binance + Coinbase + Polymarket CLOB latencies) */}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('connections')}
+                  className="bento-card flex cursor-pointer flex-col justify-between gap-3 p-5 text-left"
+                >
+                  <div className="flex w-full items-center justify-between">
                     <span className="flex items-center gap-1.5 text-[13px] font-medium text-slate-500 dark:text-[#8B92A5]">
                       <Activity className="h-3.5 w-3.5" strokeWidth={1.9} />
                       行情源延遲
@@ -947,48 +1047,68 @@ export function App() {
                     />
                   </div>
 
-                  <div className="flex flex-col gap-2.5">
-                    <div className="bento-subcard flex items-center justify-between px-3.5 py-2.5">
-                      <div className="flex items-center gap-2.5">
-                        <span className="flex h-5 w-5 items-center justify-center rounded-md bg-amber-400/20 text-[10px] font-bold text-amber-500">
-                          B
-                        </span>
-                        <span className="text-[13px] font-medium text-slate-700 dark:text-[#E5E7EB]">
-                          Binance
+                  <div className="flex w-full flex-col gap-2">
+                    {[
+                      {
+                        code: 'B',
+                        codeCls: 'bg-amber-400/20 text-amber-500',
+                        name: 'Binance',
+                        ok: fh?.binance_ok ?? null,
+                        ms: fh?.binance_age_ms,
+                      },
+                      {
+                        code: 'C',
+                        codeCls: 'bg-blue-500/20 text-blue-500',
+                        name: 'Coinbase',
+                        ok: fh?.coinbase_ok ?? null,
+                        ms: fh?.coinbase_age_ms,
+                      },
+                      {
+                        code: 'P',
+                        codeCls: 'bg-teal-500/20 text-teal-500',
+                        name: 'Polymarket',
+                        ok: fh?.polymarket_ok ?? null,
+                        ms: fh?.polymarket_age_ms,
+                      },
+                    ].map((feed) => (
+                      <div
+                        key={feed.name}
+                        className="bento-subcard flex items-center justify-between px-3 py-1.5"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`flex h-5 w-5 items-center justify-center rounded-md text-[10px] font-bold ${feed.codeCls}`}
+                          >
+                            {feed.code}
+                          </span>
+                          <span className="text-[12.5px] font-medium text-slate-700 dark:text-[#E5E7EB]">
+                            {feed.name}
+                          </span>
+                        </div>
+                        <span className="inline-flex items-center gap-1.5 tabular-nums text-[12px] font-medium text-slate-900 dark:text-white">
+                          <span
+                            className={`h-2 w-2 rounded-full ${
+                              feed.ok === true
+                                ? 'bg-[#10B981] shadow-[0_0_8px_rgba(16,185,129,0.55)]'
+                                : feed.ok === false
+                                  ? 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.55)]'
+                                  : 'bg-slate-300 dark:bg-white/20'
+                            }`}
+                          />
+                          {typeof feed.ms === 'number' && feed.ms >= 0 ? `${feed.ms} ms` : '-- ms'}
                         </span>
                       </div>
-                      <span className="inline-flex items-center gap-1.5 tabular-nums text-[12.5px] font-medium text-slate-900 dark:text-white">
-                        <span className="h-2 w-2 rounded-full bg-[#10B981] shadow-[0_0_8px_rgba(16,185,129,0.55)]" />
-                        {liveData?.feed_health?.binance_age_ms !== undefined && liveData.feed_health.binance_age_ms >= 0
-                          ? liveData.feed_health.binance_age_ms
-                          : binanceMs}{' '}
-                        ms
-                      </span>
-                    </div>
-
-                    <div className="bento-subcard flex items-center justify-between px-3.5 py-2.5">
-                      <div className="flex items-center gap-2.5">
-                        <span className="flex h-5 w-5 items-center justify-center rounded-md bg-blue-500/20 text-[10px] font-bold text-blue-500">
-                          C
-                        </span>
-                        <span className="text-[13px] font-medium text-slate-700 dark:text-[#E5E7EB]">
-                          Coinbase
-                        </span>
-                      </div>
-                      <span className="inline-flex items-center gap-1.5 tabular-nums text-[12.5px] font-medium text-slate-900 dark:text-white">
-                        <span className="h-2 w-2 rounded-full bg-[#10B981] shadow-[0_0_8px_rgba(16,185,129,0.55)]" />
-                        {liveData?.feed_health?.coinbase_age_ms !== undefined && liveData.feed_health.coinbase_age_ms >= 0
-                          ? liveData.feed_health.coinbase_age_ms
-                          : coinbaseMs}{' '}
-                        ms
-                      </span>
-                    </div>
+                    ))}
                   </div>
-                </div>
+                </button>
 
-                {/* Shadow Bankroll & Kelly Exposure Card */}
-                <div className="bento-card flex flex-col justify-between gap-4 p-5">
-                  <div>
+                {/* Shadow Bankroll & Kelly Exposure Card (Fixed 2% v5 Cap) */}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('connections')}
+                  className="bento-card flex cursor-pointer flex-col justify-between gap-4 p-5 text-left"
+                >
+                  <div className="w-full">
                     <div className="mb-3 flex items-center justify-between">
                       <span className="flex items-center gap-1.5 text-[13px] font-medium text-slate-500 dark:text-[#8B92A5]">
                         <Wallet className="h-3.5 w-3.5" strokeWidth={1.9} />
@@ -1007,20 +1127,20 @@ export function App() {
                     </div>
                     {peakBankroll != null && (
                       <div className="tabular-nums mt-0.5 text-[11px] text-slate-500 dark:text-[#8B92A5]">
-                        當日峰值 ${peakBankroll.toFixed(2)}（peak-to-trough 回撤基準）
+                        當日峰值 ${peakBankroll.toFixed(2)}（peak-to-trough 基準）
                       </div>
                     )}
                   </div>
 
-                  <div className="flex flex-col gap-2.5">
+                  <div className="flex w-full flex-col gap-2.5">
                     <div className="flex h-[6px] w-full overflow-hidden rounded-full bg-slate-900/[0.08] dark:bg-white/[0.08]">
                       <div
                         className="h-full bg-[#3B82F6] transition-all duration-300"
-                        style={{ width: bankroll != null ? '96%' : '0%' }}
+                        style={{ width: bankroll != null ? '98%' : '0%' }}
                       />
                       <div
                         className="h-full bg-[#94A3B8] transition-all duration-300 dark:bg-[#64748B]"
-                        style={{ width: bankroll != null ? '4%' : '0%' }}
+                        style={{ width: bankroll != null ? '2%' : '0%' }}
                       />
                     </div>
 
@@ -1031,11 +1151,11 @@ export function App() {
                       </span>
                       <span className="inline-flex items-center gap-1.5 tabular-nums">
                         <span className="h-2 w-2 rounded-full bg-[#94A3B8] dark:bg-[#64748B]" />
-                        單場上限 {exposureUsd != null ? `$${exposureUsd.toFixed(2)}` : '--'}
+                        上限 2% {exposureUsd != null ? `$${exposureUsd.toFixed(2)}` : '--'}
                       </span>
                     </div>
                   </div>
-                </div>
+                </button>
               </section>
 
               {/* Row 4: 2 Equal Columns */}
@@ -1052,16 +1172,26 @@ export function App() {
                       方案 C 成交
                     </span>
                   </div>
-                  <div className="flex flex-col items-center justify-center gap-1">
+                  <div className="flex flex-col items-center justify-center gap-1 px-1 text-center">
                     <span className="tabular-nums text-[28px] font-bold leading-tight tracking-[-0.025em] text-slate-900 dark:text-white">
                       {blockedSignals ?? '--'}
                     </span>
-                    <span className="text-[12.5px] text-slate-500 dark:text-[#8B92A5]">
-                      攔截毒流
+                    <span className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
+                      軟封禁 / 熔斷
                     </span>
                   </div>
                   <div className="flex flex-col items-center justify-center gap-1">
-                    <span className="tabular-nums text-[28px] font-bold leading-tight tracking-[-0.025em] text-slate-900 dark:text-white">
+                    <span
+                      className={`tabular-nums text-[28px] font-bold leading-tight tracking-[-0.025em] ${
+                        dailyDrawdownPct == null
+                          ? 'text-slate-900 dark:text-white'
+                          : dailyDrawdownPct >= 3.0
+                            ? 'text-rose-500 dark:text-rose-400'
+                            : dailyDrawdownPct >= 2.0
+                              ? 'text-amber-600 dark:text-amber-300'
+                              : 'text-slate-900 dark:text-white'
+                      }`}
+                    >
                       {dailyDrawdownPct != null ? `${dailyDrawdownPct.toFixed(1)}%` : '--'}
                     </span>
                     <span className="text-[12.5px] text-slate-500 dark:text-[#8B92A5]">
@@ -1075,7 +1205,7 @@ export function App() {
                   onClick={() => setActiveTab('proxies')}
                   className="bento-card flex min-h-[112px] cursor-pointer flex-col justify-between p-5 text-left"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex w-full items-center justify-between">
                     <span className="flex items-center gap-1.5 text-[13px] font-medium text-slate-500 dark:text-[#8B92A5]">
                       <Layers className="h-3.5 w-3.5" strokeWidth={1.9} />
                       方案 C 狀態桶（6 個分類）
@@ -1086,7 +1216,7 @@ export function App() {
                     />
                   </div>
 
-                  <div className="flex flex-wrap items-end justify-between gap-2">
+                  <div className="flex w-full flex-wrap items-end justify-between gap-2">
                     <span className="tabular-nums text-[26px] font-bold leading-none tracking-[-0.02em] text-slate-900 dark:text-white">
                       {liveBuckets ? liveBuckets.length : '--'}{' '}
                       <span className="text-[15px] font-medium text-slate-500 dark:text-[#8B92A5]">
@@ -1114,13 +1244,18 @@ export function App() {
                 </button>
               </section>
 
-              {/* Row 5: Full Width Probability Trend Chart */}
+              {/* Row 5: Full Width Real-Sampled Probability Trend Chart */}
               <section aria-label="即時勝率趨勢">
                 <div className="bento-card flex flex-col gap-3 overflow-hidden pt-5">
                   <div className="flex flex-wrap items-center justify-between gap-3 px-6">
-                    <h2 className="text-[15px] font-semibold text-slate-900 dark:text-white">
-                      BTC 5m 模型勝率趨勢（方差對齊 Student-t · TWAP60）
-                    </h2>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-[15px] font-semibold text-slate-900 dark:text-white">
+                        BTC 5m 模型勝率趨勢（方差對齊 Student-t · TWAP60）
+                      </h2>
+                      <span className="rounded-full bg-slate-900/[0.05] px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:bg-white/[0.06] dark:text-[#8B92A5]">
+                        {trendData.length} 個真實採樣
+                      </span>
+                    </div>
 
                     <div className="flex items-center gap-5 text-[12.5px] text-slate-500 dark:text-[#8B92A5]">
                       <span className="inline-flex items-center gap-2">
@@ -1136,7 +1271,7 @@ export function App() {
 
                   <TrafficTrendChart
                     data={trendData}
-                    isPaused={!isRunning}
+                    isPaused={!isPollingActive}
                     seriesALabel="看漲 (UP)"
                     seriesBLabel="看跌 (DOWN)"
                     unit="%"
@@ -1158,7 +1293,7 @@ export function App() {
             />
           ) : activeTab === 'proxies' ? (
             <div className="flex flex-col gap-4">
-              <div className="bento-card flex flex-wrap items-start justify-between gap-3 p-5">
+              <div className="bento-card flex flex-col items-start justify-between gap-3 p-5 sm:flex-row">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-[16px] font-semibold text-slate-900 dark:text-white">
@@ -1267,30 +1402,27 @@ export function App() {
                     </span>
                   </div>
 
-                  <table className="w-full min-w-[580px] text-left text-[13px]">
-                    <thead>
-                      <tr className="border-b border-slate-900/[0.08] text-slate-500 dark:border-white/[0.06] dark:text-[#8B92A5]">
-                        <th className="py-2.5 font-medium">桶 ID</th>
-                        <th className="py-2.5 font-medium">波動分位</th>
-                        <th className="py-2.5 font-medium">剩餘時間</th>
-                        <th className="py-2.5 font-medium">W_k</th>
-                        <th className="py-2.5 font-medium">狀態</th>
-                        <th className="py-2.5 font-medium">有效 Min_Edge</th>
-                        <th className="py-2.5 font-medium">樣本 / 探針</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-900/[0.05] tabular-nums dark:divide-white/[0.05]">
-                      {liveBuckets.map((b) => (
-                        <tr key={b.bucket_id}>
-                          <td className="py-2.5 font-medium">{b.bucket_id}</td>
-                          <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">
-                            {b.vol_regime || '--'}
-                          </td>
-                          <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">
-                            {b.time_regime || '--'}
-                          </td>
-                          <td className="py-2.5 font-semibold">{b.w_k.toFixed(2)}</td>
-                          <td className="py-2.5">
+                  {/* Mobile Stacked Cards (iOS 27 friendly, no horizontal scroll) */}
+                  <div className="flex flex-col gap-2.5 md:hidden">
+                    {liveBuckets.map((b) => {
+                      const pct = Math.max(0, Math.min(100, Math.round(b.w_k * 100)));
+                      const barCls =
+                        b.state === 'ALLOW'
+                          ? 'bg-[#10B981]'
+                          : b.state === 'THROTTLE'
+                            ? 'bg-amber-500'
+                            : 'bg-rose-500';
+                      return (
+                        <div key={b.bucket_id} className="bento-subcard flex flex-col gap-2.5 p-3.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div>
+                              <div className="text-[13.5px] font-semibold text-slate-900 dark:text-white">
+                                {b.bucket_id}
+                              </div>
+                              <div className="text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
+                                波動 {b.vol_regime || '--'} · 時間 {b.time_regime || '--'}
+                              </div>
+                            </div>
                             <span
                               className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                                 b.state === 'ALLOW'
@@ -1302,15 +1434,100 @@ export function App() {
                             >
                               {BUCKET_STATE_LABELS[b.state] || b.state}
                             </span>
-                          </td>
-                          <td className="py-2.5">{(b.min_edge_k * 100).toFixed(2)}%</td>
-                          <td className="py-2.5">
-                            {b.sample_count} / {b.probe_count ?? 0}
-                          </td>
+                          </div>
+
+                          <div className="flex items-center gap-2.5 tabular-nums">
+                            <span className="w-16 text-[12px] font-semibold text-slate-900 dark:text-white">
+                              W_k {b.w_k.toFixed(2)}
+                            </span>
+                            <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-900/[0.08] dark:bg-white/[0.1]">
+                              <div
+                                className={`h-full rounded-full transition-all duration-300 ${barCls}`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                            <span className="text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
+                              Edge {(b.min_edge_k * 100).toFixed(2)}%
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
+                            <span>樣本 {b.sample_count} / 探針 {b.probe_count ?? 0}</span>
+                            <span>
+                              逆向 {b.adverse_count ?? 0} · 連勝探針 {b.consecutive_pos_probes ?? 0}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Desktop Table */}
+                  <div className="hidden overflow-x-auto md:block">
+                    <table className="w-full min-w-[680px] text-left text-[13px]">
+                      <thead>
+                        <tr className="border-b border-slate-900/[0.08] text-slate-500 dark:border-white/[0.06] dark:text-[#8B92A5]">
+                          <th className="py-2.5 font-medium">桶 ID</th>
+                          <th className="py-2.5 font-medium">波動 / 時間</th>
+                          <th className="py-2.5 font-medium">W_k 信任進度</th>
+                          <th className="py-2.5 font-medium">狀態</th>
+                          <th className="py-2.5 font-medium">有效 Min_Edge</th>
+                          <th className="py-2.5 font-medium">樣本 / 探針</th>
+                          <th className="py-2.5 font-medium">逆向 / 連勝探針</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y divide-slate-900/[0.05] tabular-nums dark:divide-white/[0.05]">
+                        {liveBuckets.map((b) => {
+                          const pct = Math.max(0, Math.min(100, Math.round(b.w_k * 100)));
+                          const barCls =
+                            b.state === 'ALLOW'
+                              ? 'bg-[#10B981]'
+                              : b.state === 'THROTTLE'
+                                ? 'bg-amber-500'
+                                : 'bg-rose-500';
+                          return (
+                            <tr key={b.bucket_id}>
+                              <td className="py-3 font-medium">{b.bucket_id}</td>
+                              <td className="py-3 text-slate-500 dark:text-[#8B92A5]">
+                                {b.vol_regime || '--'} / {b.time_regime || '--'}
+                              </td>
+                              <td className="py-3">
+                                <div className="flex items-center gap-2.5">
+                                  <span className="w-9 font-semibold">{b.w_k.toFixed(2)}</span>
+                                  <div className="h-2 w-24 overflow-hidden rounded-full bg-slate-900/[0.08] dark:bg-white/[0.1]">
+                                    <div
+                                      className={`h-full rounded-full transition-all duration-300 ${barCls}`}
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-3">
+                                <span
+                                  className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                    b.state === 'ALLOW'
+                                      ? 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]'
+                                      : b.state === 'THROTTLE'
+                                        ? 'bg-amber-500/[0.15] text-amber-600 dark:text-amber-400'
+                                        : 'bg-rose-500/[0.14] text-rose-500 dark:text-rose-400'
+                                  }`}
+                                >
+                                  {BUCKET_STATE_LABELS[b.state] || b.state}
+                                </span>
+                              </td>
+                              <td className="py-3">{(b.min_edge_k * 100).toFixed(2)}%</td>
+                              <td className="py-3">
+                                {b.sample_count} / {b.probe_count ?? 0}
+                              </td>
+                              <td className="py-3 text-slate-500 dark:text-[#8B92A5]">
+                                {b.adverse_count ?? 0} / {b.consecutive_pos_probes ?? 0}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
             </div>
@@ -1455,7 +1672,7 @@ export function App() {
                         </button>
                       </div>
                       <p className="text-[13px] text-slate-500 dark:text-[#8B92A5]">
-                        唯讀檢視本地 TWAP60 vs 官方結算吻合率、三個價格帶（<code className="rounded bg-slate-900/[0.06] px-1 py-0.5 dark:bg-white/[0.08]">[0.15,0.40)</code> / <code className="rounded bg-slate-900/[0.06] px-1 py-0.5 dark:bg-white/[0.08]">[0.40,0.70)</code> / <code className="rounded bg-slate-900/[0.06] px-1 py-0.5 dark:bg-white/[0.08]">[0.70,0.94]</code>）勝率與損益、以及 <code className="rounded bg-slate-900/[0.06] px-1 py-0.5 dark:bg-white/[0.08]">BLOCKED_SOFT_BAN</code> / 滑點跳過分佈：
+                        唯讀檢視本地 TWAP60 vs 官方結算吻合率、三個歷史價格帶（<code className="rounded bg-slate-900/[0.06] px-1 py-0.5 dark:bg-white/[0.08]">[0.15,0.40)</code> / <code className="rounded bg-slate-900/[0.06] px-1 py-0.5 dark:bg-white/[0.08]">[0.40,0.70)</code> / <code className="rounded bg-slate-900/[0.06] px-1 py-0.5 dark:bg-white/[0.08]">[0.70,0.94]</code>；v5 已收窄至 <code className="rounded bg-slate-900/[0.06] px-1 py-0.5 dark:bg-white/[0.08]">[$0.55,$0.94]</code>）勝率與損益、以及 <code className="rounded bg-slate-900/[0.06] px-1 py-0.5 dark:bg-white/[0.08]">BLOCKED_SOFT_BAN</code> / 滑點跳過分佈：
                       </p>
                       <pre className="overflow-x-auto rounded-xl bg-slate-900 p-4 text-[12.5px] text-slate-100 dark:bg-[#0B0D13]">
                         {diagCmd}

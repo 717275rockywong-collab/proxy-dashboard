@@ -78,6 +78,25 @@ export function TrafficTrendChart({
   seriesBLabel = '看跌 (DOWN)',
   unit = '%',
 }: TrafficTrendChartProps) {
+  if (data.length === 0) {
+    return (
+      <div className="flex h-[160px] w-full flex-col items-center justify-center gap-1.5 px-6 text-center text-[12.5px] text-slate-400 dark:text-[#8B92A5] lg:h-[190px]">
+        <span>暫無即時模型勝率採樣</span>
+        <span className="text-[11.5px] opacity-80">
+          連線 /paper.json 後會自動繪製真實採樣曲線（停用假數據）
+        </span>
+      </div>
+    );
+  }
+
+  const plotData =
+    data.length === 1
+      ? [
+          { ...data[0], time: '採樣中' },
+          { ...data[0] },
+        ]
+      : data;
+
   return (
     <div
       className={`h-[160px] w-full transition-opacity duration-300 lg:h-[190px] ${
@@ -86,7 +105,7 @@ export function TrafficTrendChart({
     >
       <ResponsiveContainer width="100%" height="100%">
         <AreaChart
-          data={data}
+          data={plotData}
           margin={{ top: 8, right: 0, left: 0, bottom: 0 }}
         >
           <defs>
@@ -101,7 +120,7 @@ export function TrafficTrendChart({
               <stop offset="100%" stopColor="#3B82F6" stopOpacity={0} />
             </linearGradient>
           </defs>
-          <YAxis hide domain={['dataMin - 6', 'dataMax + 6']} />
+          <YAxis hide domain={[0, 100]} />
           <Tooltip
             content={
               <CustomTooltip
@@ -126,7 +145,7 @@ export function TrafficTrendChart({
             activeDot={{
               r: 4,
               fill: '#3B82F6',
-              stroke: '#151822',
+              stroke: 'var(--bg-card)',
               strokeWidth: 2,
             }}
           />
@@ -140,7 +159,7 @@ export function TrafficTrendChart({
             activeDot={{
               r: 4,
               fill: '#2DD4BF',
-              stroke: '#151822',
+              stroke: 'var(--bg-card)',
               strokeWidth: 2,
             }}
           />

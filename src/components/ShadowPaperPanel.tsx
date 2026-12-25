@@ -248,6 +248,7 @@ export function ShadowPaperPanel({
   onToggleLiveSync,
 }: ShadowPaperPanelProps) {
   const [draftUrl, setDraftUrl] = useState<string>(apiBase);
+  const [tradeFilter, setTradeFilter] = useState<'all' | 'filled' | 'blocked' | 'plan_c'>('all');
 
   useEffect(() => {
     setDraftUrl(apiBase);
@@ -257,6 +258,24 @@ export function ShadowPaperPanel({
     () => groupTradesBySignal(data?.recent_trades ?? []),
     [data?.recent_trades]
   );
+
+  const filteredTradeGroups = useMemo(() => {
+    if (tradeFilter === 'all') return tradeGroups;
+    if (tradeFilter === 'filled') {
+      return tradeGroups.filter((g) => g.rows.some((r) => r.fill_status === 'FILLED'));
+    }
+    if (tradeFilter === 'blocked') {
+      return tradeGroups.filter((g) =>
+        g.rows.some(
+          (r) =>
+            r.fill_status === 'BLOCKED_SOFT_BAN' ||
+            r.fill_status === 'BLOCKED_WATCHDOG' ||
+            r.fill_status === 'MISSED_SLIPPAGE'
+        )
+      );
+    }
+    return tradeGroups.filter((g) => g.hasPlanC);
+  }, [tradeGroups, tradeFilter]);
 
   const handleSaveUrl = (e: React.FormEvent) => {
     e.preventDefault();
@@ -446,10 +465,12 @@ export function ShadowPaperPanel({
 
             <div className="bento-card p-4">
               <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                {data.strategy_version || data.calibration_version || '方案 C'}
+                校準模型（{data.strategy_version || '方案 C'}）
               </div>
               <div className="mt-1 truncate text-[15px] font-bold text-slate-900 dark:text-white">
-                {data.calibration_version || '--'}
+                {data.calibration_version === 'identity-v0'
+                  ? '未校準（identity-v0）'
+                  : data.calibration_version || '--'}
               </div>
               <div className="tabular-nums mt-1 text-[11px] text-slate-500 dark:text-[#8B92A5]">
                 σ {((data.sigma_ewma ?? 0) * 100).toFixed(4)}% · 分位{' '}
@@ -551,126 +572,178 @@ export function ShadowPaperPanel({
           )}
 
           {/* Plan C vs Plan B Reference Ledger Table */}
-          {data.plan_c && data.plan_b && (
-            <div className="bento-card overflow-x-auto p-5">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-[15px] font-semibold text-slate-900 dark:text-white">
-                    方案 C（主帳本 · 運行中）vs 方案 B（對照帳本）
-                  </h2>
-                  <p className="mt-0.5 text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                    兩者共用同一套影子引擎同即時訊號，方案 B 僅作「無軟封禁／熔斷」對照。
-                    {data.probe
-                      ? ` 純探針目前紀錄 ${data.probe.total_signals} 筆（成交 ${data.probe.filled_trades}，僅訊號被攔截時寫入）。`
-                      : ''}
-                  </p>
+          {data.plan_c && data.plan_b && (() => {
+            const c = data.plan_c;
+            const b = data.plan_b;
+            const fmtPnl = (v: number) => `${v >= 0 ? '+' : ''}$${v.toFixed(2)}`;
+            const pnlCls = (v: number) =>
+              v > 0
+                ? 'text-[#059669] dark:text-[#34D399]'
+                : v < 0
+                  ? 'text-rose-500 dark:text-rose-400'
+                  : 'text-slate-900 dark:text-white';
+            const rows: Array<{
+              label: string;
+              valC: string;
+              valB: string;
+              clsC?: string;
+              clsB?: string;
+            }> = [
+              { label: '總成交筆數', valC: `${c.filled_trades}`, valB: `${b.filled_trades}` },
+              {
+                label: '跳過率 (Skip Rate)',
+                valC: `${c.skip_rate_pct.toFixed(1)}%`,
+                valB: `${b.skip_rate_pct.toFixed(1)}%`,
+              },
+              {
+                label: '實際 / 預測勝率',
+                valC: `${c.actual_win_rate_pct.toFixed(1)}% / ${c.avg_pred_prob_pct.toFixed(1)}%`,
+                valB: `${b.actual_win_rate_pct.toFixed(1)}% / ${b.avg_pred_prob_pct.toFixed(1)}%`,
+              },
+              {
+                label: '校準誤差 (ECE)',
+                valC: `${c.calibration_error_pct.toFixed(2)}%`,
+                valB: `${b.calibration_error_pct.toFixed(2)}%`,
+              },
+              {
+                label: '逆向選擇中招率',
+                valC: `${c.adverse_selection_rate_pct.toFixed(1)}%`,
+                valB: `${b.adverse_selection_rate_pct.toFixed(1)}%`,
+              },
+              {
+                label: '軟封禁 / 熔斷攔截',
+                valC: `${c.blocked_by_bandit}`,
+                valB: `${b.blocked_by_bandit}`,
+              },
+              {
+                label: '累計淨利 (USD)',
+                valC: fmtPnl(c.net_pnl),
+                valB: fmtPnl(b.net_pnl),
+                clsC: `font-semibold ${pnlCls(c.net_pnl)}`,
+                clsB: `font-medium ${pnlCls(b.net_pnl)}`,
+              },
+              {
+                label: '最大回撤 (USD)',
+                valC: `$${c.max_drawdown_usd.toFixed(2)}`,
+                valB: `$${b.max_drawdown_usd.toFixed(2)}`,
+              },
+            ];
+            return (
+              <div className="bento-card p-5">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-[15px] font-semibold text-slate-900 dark:text-white">
+                      方案 C（主帳本 · 運行中）vs 方案 B（對照帳本）
+                    </h2>
+                    <p className="mt-0.5 text-[12px] text-slate-500 dark:text-[#8B92A5]">
+                      兩者共用同一套影子引擎同即時訊號，方案 B 僅作「無軟封禁／熔斷」對照。
+                      {data.probe
+                        ? ` 純探針目前紀錄 ${data.probe.total_signals} 筆（成交 ${data.probe.filled_trades}，僅訊號被攔截時寫入）。`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Mobile Compact Rows */}
+                <div className="flex flex-col gap-2 md:hidden">
+                  {rows.map((r) => (
+                    <div key={r.label} className="bento-subcard flex items-center justify-between gap-2 px-3.5 py-2.5 text-[12.5px]">
+                      <span className="text-slate-500 dark:text-[#8B92A5]">{r.label}</span>
+                      <div className="flex items-center gap-3 tabular-nums">
+                        <span className={r.clsC || 'font-semibold text-[#2563EB] dark:text-[#60A5FA]'}>
+                          C: {r.valC}
+                        </span>
+                        <span className={r.clsB || 'text-slate-600 dark:text-[#CBD5E1]'}>
+                          B: {r.valB}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Desktop Table */}
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full min-w-[480px] text-left text-[13px]">
+                    <thead>
+                      <tr className="border-b border-slate-900/[0.08] text-slate-500 dark:border-white/[0.06] dark:text-[#8B92A5]">
+                        <th className="py-2.5 font-medium">指標</th>
+                        <th className="py-2.5 font-semibold text-[#2563EB] dark:text-[#60A5FA]">
+                          方案 C（主帳本 · 運行中）
+                        </th>
+                        <th className="py-2.5 font-medium">方案 B（對照帳本）</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-900/[0.05] tabular-nums dark:divide-white/[0.05]">
+                      {rows.map((r) => (
+                        <tr key={r.label}>
+                          <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">{r.label}</td>
+                          <td className={`py-2.5 ${r.clsC || 'font-medium text-slate-900 dark:text-white'}`}>
+                            {r.valC}
+                          </td>
+                          <td className={`py-2.5 ${r.clsB || 'text-slate-600 dark:text-[#CBD5E1]'}`}>
+                            {r.valB}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
-              <table className="w-full min-w-[480px] text-left text-[13px]">
-                <thead>
-                  <tr className="border-b border-slate-900/[0.08] text-slate-500 dark:border-white/[0.06] dark:text-[#8B92A5]">
-                    <th className="py-2.5 font-medium">指標</th>
-                    <th className="py-2.5 font-semibold text-[#2563EB] dark:text-[#60A5FA]">
-                      方案 C（主帳本 · 運行中）
-                    </th>
-                    <th className="py-2.5 font-medium">方案 B（對照帳本）</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-900/[0.05] tabular-nums dark:divide-white/[0.05]">
-                  <tr>
-                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">總成交筆數</td>
-                    <td className="py-2.5 font-semibold text-[#2563EB] dark:text-[#60A5FA]">
-                      {data.plan_c.filled_trades}
-                    </td>
-                    <td className="py-2.5 text-slate-600 dark:text-[#CBD5E1]">
-                      {data.plan_b.filled_trades}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">跳過率 (Skip Rate)</td>
-                    <td className="py-2.5 font-medium">{data.plan_c.skip_rate_pct.toFixed(1)}%</td>
-                    <td className="py-2.5 text-slate-600 dark:text-[#CBD5E1]">
-                      {data.plan_b.skip_rate_pct.toFixed(1)}%
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">實際勝率 / 預測勝率</td>
-                    <td className="py-2.5 font-medium">
-                      {data.plan_c.actual_win_rate_pct.toFixed(1)}% /{' '}
-                      {data.plan_c.avg_pred_prob_pct.toFixed(1)}%
-                    </td>
-                    <td className="py-2.5 text-slate-600 dark:text-[#CBD5E1]">
-                      {data.plan_b.actual_win_rate_pct.toFixed(1)}% /{' '}
-                      {data.plan_b.avg_pred_prob_pct.toFixed(1)}%
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">校準誤差 (ECE)</td>
-                    <td className="py-2.5 font-medium">
-                      {data.plan_c.calibration_error_pct.toFixed(2)}%
-                    </td>
-                    <td className="py-2.5 text-slate-600 dark:text-[#CBD5E1]">
-                      {data.plan_b.calibration_error_pct.toFixed(2)}%
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">逆向選擇中招率</td>
-                    <td className="py-2.5 font-medium">
-                      {data.plan_c.adverse_selection_rate_pct.toFixed(1)}%
-                    </td>
-                    <td className="py-2.5 text-slate-600 dark:text-[#CBD5E1]">
-                      {data.plan_b.adverse_selection_rate_pct.toFixed(1)}%
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">攔截劣勢訊號</td>
-                    <td className="py-2.5 font-medium">{data.plan_c.blocked_by_bandit}</td>
-                    <td className="py-2.5 text-slate-600 dark:text-[#CBD5E1]">
-                      {data.plan_b.blocked_by_bandit}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">累計淨利 (USD)</td>
-                    <td className="py-2.5 font-semibold">${data.plan_c.net_pnl.toFixed(2)}</td>
-                    <td className="py-2.5 text-slate-600 dark:text-[#CBD5E1]">
-                      ${data.plan_b.net_pnl.toFixed(2)}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">最大回撤 (USD)</td>
-                    <td className="py-2.5 font-medium">${data.plan_c.max_drawdown_usd.toFixed(2)}</td>
-                    <td className="py-2.5 text-slate-600 dark:text-[#CBD5E1]">
-                      ${data.plan_b.max_drawdown_usd.toFixed(2)}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          )}
+            );
+          })()}
 
-          {/* Paired Recent Trades by Signal */}
+          {/* Paired Recent Trades by Signal with Filter Pills */}
           <div className="bento-card p-5">
-            <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-2.5">
               <div>
                 <h2 className="text-[15px] font-semibold text-slate-900 dark:text-white">
                   近期模擬紀錄（按同一筆訊號分組）
                 </h2>
                 <p className="mt-0.5 text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                  同一窗口、方向同時間觸發嘅訊號會同時寫入方案 C 主帳本同方案 B 對照帳本（被攔截時再記純探針），以下會合併標示為「同一筆模擬」，避免誤以為係獨立兩筆交易。
+                  同一窗口、方向同時間觸發嘅訊號會合併標示，避免誤以為係獨立兩筆交易。
                 </p>
               </div>
               <span className="tabular-nums rounded-full bg-slate-900/[0.05] px-2.5 py-0.5 text-[11.5px] font-medium text-slate-600 dark:bg-white/[0.07] dark:text-[#CBD5E1]">
-                {tradeGroups.length} 組訊號 / {(data.recent_trades ?? []).length} 條帳本紀錄
+                顯示 {filteredTradeGroups.length} / {tradeGroups.length} 組訊號
               </span>
             </div>
 
-            {tradeGroups.length === 0 ? (
+            {tradeGroups.length > 0 && (
+              <div className="mb-3.5 flex flex-wrap items-center gap-1.5">
+                {([
+                  ['all', '全部'],
+                  ['filled', '僅成交'],
+                  ['blocked', '僅攔截 / 滑點'],
+                  ['plan_c', '方案 C'],
+                ] as const).map(([key, label]) => {
+                  const active = tradeFilter === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setTradeFilter(key)}
+                      className={`cursor-pointer rounded-full px-3 py-1 text-[12px] font-medium transition-colors ${
+                        active
+                          ? 'bg-[#3B82F6] text-white shadow-[0_2px_8px_rgba(59,130,246,0.3)]'
+                          : 'border border-slate-900/[0.08] bg-slate-900/[0.03] text-slate-600 hover:bg-slate-900/[0.06] dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-[#CBD5E1] dark:hover:bg-white/[0.08]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {filteredTradeGroups.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-900/[0.1] px-4 py-6 text-center text-[13px] text-slate-500 dark:border-white/[0.1] dark:text-[#8B92A5]">
-                暫無近期模擬紀錄（/paper.json 嘅 recent_trades 目前為空）。
+                {tradeGroups.length === 0
+                  ? '暫無近期模擬紀錄（/paper.json 嘅 recent_trades 目前為空）。'
+                  : '目前篩選條件下無對應紀錄，請切換上方篩選標籤。'}
               </div>
             ) : (
               <div className="flex flex-col gap-3">
-                {tradeGroups.map((group) => {
+                {filteredTradeGroups.map((group) => {
                   const isMultiLedger = group.rows.length > 1;
                   const distinctCount = new Set(group.rows.map((r) => r.ledger_type)).size;
                   return (
@@ -722,7 +795,71 @@ export function ShadowPaperPanel({
                         </div>
                       )}
 
-                      <div className="overflow-x-auto">
+                      {/* Mobile Stacked Trade Cards */}
+                      <div className="flex flex-col gap-2 md:hidden">
+                        {group.rows.map((row) => {
+                          const meta = LEDGER_META[row.ledger_type] ?? {
+                            label: row.ledger_type,
+                            className:
+                              'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-[#CBD5E1]',
+                          };
+                          const fillMeta = getFillBadgeMeta(row.fill_status);
+                          const attrMeta = getAttributionMeta(row.attribution);
+                          return (
+                            <div
+                              key={row.trade_uid}
+                              className="bento-subcard flex flex-col gap-1.5 p-2.5 text-[12px]"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span
+                                  className={`inline-flex items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${meta.className}`}
+                                >
+                                  {meta.label}
+                                </span>
+                                <span
+                                  className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${fillMeta.className}`}
+                                >
+                                  {fillMeta.label}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                                <span className="text-slate-600 dark:text-[#CBD5E1]">
+                                  均價{' '}
+                                  <strong className="text-slate-900 dark:text-white">
+                                    {row.fill_price_vwap != null
+                                      ? `$${row.fill_price_vwap.toFixed(3)}`
+                                      : '--'}
+                                  </strong>{' '}
+                                  · 勝率 {(row.p_true * 100).toFixed(1)}% · EV{' '}
+                                  {row.ev_at_sig >= 0 ? '+' : ''}
+                                  {(row.ev_at_sig * 100).toFixed(2)}%
+                                </span>
+                                <span
+                                  className={`font-semibold ${
+                                    row.net_pnl == null
+                                      ? 'text-slate-400 dark:text-[#8B92A5]'
+                                      : row.net_pnl > 0
+                                        ? 'text-[#059669] dark:text-[#34D399]'
+                                        : row.net_pnl < 0
+                                          ? 'text-rose-500 dark:text-rose-400'
+                                          : 'text-slate-600 dark:text-[#CBD5E1]'
+                                  }`}
+                                >
+                                  {row.net_pnl != null
+                                    ? `${row.net_pnl >= 0 ? '+' : ''}$${row.net_pnl.toFixed(2)}`
+                                    : '待結算'}
+                                </span>
+                              </div>
+                              <div className={`text-[11px] ${attrMeta.className}`}>
+                                {attrMeta.label}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Desktop Table */}
+                      <div className="hidden overflow-x-auto md:block">
                         <table className="w-full min-w-[540px] text-left text-[12.5px]">
                           <thead>
                             <tr className="border-b border-slate-900/[0.07] text-[11.5px] text-slate-500 dark:border-white/[0.06] dark:text-[#8B92A5]">
@@ -804,66 +941,135 @@ export function ShadowPaperPanel({
             )}
           </div>
 
-          {/* 6-Bucket Bandit Snapshot (Plan C classification) */}
-          <div className="bento-card overflow-x-auto p-5">
+          {/* 6-Bucket Bandit Snapshot (Plan C classification with W_k bar & mobile cards) */}
+          <div className="bento-card p-5">
             <h2 className="mb-1 text-[15px] font-semibold text-slate-900 dark:text-white">
               方案 C 狀態桶即時信任度（6 個分類）
             </h2>
             <p className="mb-3 text-[12px] text-slate-500 dark:text-[#8B92A5]">
               直接讀取 /paper.json 嘅 buckets；屬於方案 C 入面嘅波動率 × 剩餘時間分類，唔係 6 套策略。
             </p>
-            <table className="w-full min-w-[520px] text-left text-[13px]">
-              <thead>
-                <tr className="border-b border-slate-900/[0.08] text-slate-500 dark:border-white/[0.06] dark:text-[#8B92A5]">
-                  <th className="py-2.5 font-medium">桶 ID</th>
-                  <th className="py-2.5 font-medium">波動分位</th>
-                  <th className="py-2.5 font-medium">剩餘時間</th>
-                  <th className="py-2.5 font-medium">W_k</th>
-                  <th className="py-2.5 font-medium">燈號</th>
-                  <th className="py-2.5 font-medium">有效 Min_Edge</th>
-                  <th className="py-2.5 font-medium">樣本 / 探針</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-900/[0.05] tabular-nums dark:divide-white/[0.05]">
-                {(data.buckets ?? []).length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-5 text-center text-slate-500 dark:text-[#8B92A5]">
-                      /paper.json 暫無 buckets 數據。
-                    </td>
-                  </tr>
-                ) : (
-                  (data.buckets ?? []).map((b) => (
-                    <tr key={b.bucket_id}>
-                      <td className="py-2.5 font-medium">{b.bucket_id}</td>
-                      <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">
-                        {b.vol_regime || '--'}
-                      </td>
-                      <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">
-                        {b.time_regime || '--'}
-                      </td>
-                      <td className="py-2.5 font-semibold">{b.w_k.toFixed(2)}</td>
-                      <td className="py-2.5">
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                            b.state === 'ALLOW'
-                              ? 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]'
-                              : b.state === 'THROTTLE'
-                                ? 'bg-amber-500/[0.15] text-amber-600 dark:text-amber-400'
-                                : 'bg-rose-500/[0.14] text-rose-500 dark:text-rose-400'
-                          }`}
-                        >
-                          {b.state}
-                        </span>
-                      </td>
-                      <td className="py-2.5">{(b.min_edge_k * 100).toFixed(2)}%</td>
-                      <td className="py-2.5">
-                        {b.sample_count} / {b.probe_count ?? 0}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+            {(data.buckets ?? []).length === 0 ? (
+              <div className="py-5 text-center text-[13px] text-slate-500 dark:text-[#8B92A5]">
+                /paper.json 暫無 buckets 數據。
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-col gap-2.5 md:hidden">
+                  {(data.buckets ?? []).map((b) => {
+                    const pct = Math.max(0, Math.min(100, Math.round(b.w_k * 100)));
+                    const barCls =
+                      b.state === 'ALLOW'
+                        ? 'bg-[#10B981]'
+                        : b.state === 'THROTTLE'
+                          ? 'bg-amber-500'
+                          : 'bg-rose-500';
+                    return (
+                      <div key={b.bucket_id} className="bento-subcard flex flex-col gap-2 p-3 text-[12px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {b.bucket_id}
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                              b.state === 'ALLOW'
+                                ? 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]'
+                                : b.state === 'THROTTLE'
+                                  ? 'bg-amber-500/[0.15] text-amber-600 dark:text-amber-400'
+                                  : 'bg-rose-500/[0.14] text-rose-500 dark:text-rose-400'
+                            }`}
+                          >
+                            {b.state}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 tabular-nums">
+                          <span className="w-14 font-semibold">W_k {b.w_k.toFixed(2)}</span>
+                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-900/[0.08] dark:bg-white/[0.1]">
+                            <div
+                              className={`h-full rounded-full ${barCls}`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <span className="text-slate-500 dark:text-[#8B92A5]">
+                            {(b.min_edge_k * 100).toFixed(2)}%
+                          </span>
+                        </div>
+                        <div className="flex justify-between tabular-nums text-[11px] text-slate-500 dark:text-[#8B92A5]">
+                          <span>樣本 {b.sample_count} / 探針 {b.probe_count ?? 0}</span>
+                          <span>逆向 {b.adverse_count ?? 0} · 連勝 {b.consecutive_pos_probes ?? 0}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full min-w-[620px] text-left text-[13px]">
+                    <thead>
+                      <tr className="border-b border-slate-900/[0.08] text-slate-500 dark:border-white/[0.06] dark:text-[#8B92A5]">
+                        <th className="py-2.5 font-medium">桶 ID</th>
+                        <th className="py-2.5 font-medium">波動 / 時間</th>
+                        <th className="py-2.5 font-medium">W_k 信任進度</th>
+                        <th className="py-2.5 font-medium">燈號</th>
+                        <th className="py-2.5 font-medium">有效 Min_Edge</th>
+                        <th className="py-2.5 font-medium">樣本 / 探針</th>
+                        <th className="py-2.5 font-medium">逆向 / 連勝探針</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-900/[0.05] tabular-nums dark:divide-white/[0.05]">
+                      {(data.buckets ?? []).map((b) => {
+                        const pct = Math.max(0, Math.min(100, Math.round(b.w_k * 100)));
+                        const barCls =
+                          b.state === 'ALLOW'
+                            ? 'bg-[#10B981]'
+                            : b.state === 'THROTTLE'
+                              ? 'bg-amber-500'
+                              : 'bg-rose-500';
+                        return (
+                          <tr key={b.bucket_id}>
+                            <td className="py-2.5 font-medium">{b.bucket_id}</td>
+                            <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">
+                              {b.vol_regime || '--'} / {b.time_regime || '--'}
+                            </td>
+                            <td className="py-2.5">
+                              <div className="flex items-center gap-2">
+                                <span className="w-9 font-semibold">{b.w_k.toFixed(2)}</span>
+                                <div className="h-2 w-20 overflow-hidden rounded-full bg-slate-900/[0.08] dark:bg-white/[0.1]">
+                                  <div
+                                    className={`h-full rounded-full ${barCls}`}
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-2.5">
+                              <span
+                                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                  b.state === 'ALLOW'
+                                    ? 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]'
+                                    : b.state === 'THROTTLE'
+                                      ? 'bg-amber-500/[0.15] text-amber-600 dark:text-amber-400'
+                                      : 'bg-rose-500/[0.14] text-rose-500 dark:text-rose-400'
+                                }`}
+                              >
+                                {b.state}
+                              </span>
+                            </td>
+                            <td className="py-2.5">{(b.min_edge_k * 100).toFixed(2)}%</td>
+                            <td className="py-2.5">
+                              {b.sample_count} / {b.probe_count ?? 0}
+                            </td>
+                            <td className="py-2.5 text-slate-500 dark:text-[#8B92A5]">
+                              {b.adverse_count ?? 0} / {b.consecutive_pos_probes ?? 0}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
           </div>
         </>
       )}

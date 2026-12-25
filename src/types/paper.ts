@@ -113,6 +113,7 @@ export interface PaperPayload {
     status: string;
     binance_age_ms?: number;
     coinbase_age_ms?: number;
+    polymarket_age_ms?: number;
   };
   watchdog?: {
     kill_switch_active: boolean;

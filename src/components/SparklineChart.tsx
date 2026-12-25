@@ -39,24 +39,44 @@ export function SparklineChart({
   const width = 320;
   const paddingTop = 8;
 
-  const { linePath, areaPath } = useMemo(() => {
-    const maxVal = Math.max(...data, 10) * 1.18;
-    const minVal = 0;
-    const stepX = data.length > 1 ? width / (data.length - 1) : width;
+  const { linePath, areaPath, hasCurve } = useMemo(() => {
+    if (data.length === 0) {
+      return { linePath: '', areaPath: '', hasCurve: false };
+    }
+    const rawMin = Math.min(...data);
+    const rawMax = Math.max(...data);
+    const span = Math.max(rawMax - rawMin, 0.04);
+    const pad = span * 0.25;
+    const minVal = Math.max(0, rawMin - pad);
+    const maxVal = rawMax + pad;
+    const range = Math.max(maxVal - minVal, 0.02);
+    const safeData = data.length === 1 ? [data[0], data[0]] : data;
+    const stepX = width / (safeData.length - 1);
 
-    const points = data.map((val, idx) => {
-      const normalized = (val - minVal) / (maxVal - minVal);
+    const points = safeData.map((val, idx) => {
+      const normalized = (val - minVal) / range;
       const y = height - normalized * (height - paddingTop);
       return {
         x: idx * stepX,
-        y: Math.max(paddingTop, Math.min(height - 1, y)),
+        y: Math.max(paddingTop, Math.min(height - 2, y)),
       };
     });
 
     const line = buildSmoothPath(points);
     const area = `${line} L ${width} ${height} L 0 ${height} Z`;
-    return { linePath: line, areaPath: area };
+    return { linePath: line, areaPath: area, hasCurve: true };
   }, [data, height]);
+
+  if (!hasCurve) {
+    return (
+      <div
+        className="flex w-full items-end px-4 pb-2 text-[11px] text-slate-400 dark:text-[#64748B]"
+        style={{ height }}
+      >
+        <div className="h-[1px] w-full bg-gradient-to-r from-transparent via-slate-300/60 to-transparent dark:via-white/15" />
+      </div>
+    );
+  }
 
   return (
     <div className="w-full overflow-hidden leading-none" style={{ height }}>
