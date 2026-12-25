@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -166,8 +166,14 @@ function getFillBadgeMeta(status: string): { label: string; className: string } 
   };
 }
 
-function getAttributionMeta(attr?: string | null): { label: string; className: string } {
-  if (!attr) {
+function getAttributionMeta(
+  attr?: string | null,
+  fillStatus?: string
+): { label: string; className: string } {
+  if (fillStatus && fillStatus !== 'FILLED') {
+    return { label: '--', className: 'text-slate-400 dark:text-[#8B92A5]' };
+  }
+  if (!attr || attr === 'N/A') {
     return { label: '--', className: 'text-slate-400 dark:text-[#8B92A5]' };
   }
   if (attr === 'CLEAN_WIN') {
@@ -249,10 +255,6 @@ export function ShadowPaperPanel({
 }: ShadowPaperPanelProps) {
   const [draftUrl, setDraftUrl] = useState<string>(apiBase);
   const [tradeFilter, setTradeFilter] = useState<'all' | 'filled' | 'blocked' | 'plan_c'>('all');
-
-  useEffect(() => {
-    setDraftUrl(apiBase);
-  }, [apiBase]);
 
   const tradeGroups = useMemo(
     () => groupTradesBySignal(data?.recent_trades ?? []),
@@ -399,7 +401,11 @@ export function ShadowPaperPanel({
       {error && apiBase && (
         <div className="bento-card flex items-center gap-3 border-amber-500/30 p-4 text-[13px] text-amber-600 dark:text-amber-400">
           <AlertTriangle className="h-5 w-5 shrink-0" />
-          <span>連線失敗（{error}），請確認影子後端服務已啟動且允許 CORS。</span>
+          <span>
+            {data
+              ? `連線暫時異常（${error}），目前顯示最後一次成功同步數據。`
+              : `連線失敗（${error}），請確認影子後端服務已啟動且允許 CORS。`}
+          </span>
         </div>
       )}
 
@@ -485,9 +491,19 @@ export function ShadowPaperPanel({
             return (
               <div className="bento-card flex flex-col gap-2.5 p-4 text-[12.5px]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-900 dark:text-white">
-                    即時評估診斷（方案 C）· {data.last_eval.window_id}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-slate-900 dark:text-white">
+                      即時評估診斷（方案 C）· {data.last_eval.window_id}
+                    </span>
+                    {typeof data.eval_latency_us === 'number' && data.eval_latency_us > 0 && (
+                      <span className="rounded-md bg-emerald-500/10 px-1.5 py-0.5 tabular-nums text-[11px] font-medium text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400">
+                        評估{' '}
+                        {data.eval_latency_us >= 1000
+                          ? `${(data.eval_latency_us / 1000).toFixed(2)} ms`
+                          : `${data.eval_latency_us} µs`}
+                      </span>
+                    )}
+                  </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {evMeta.hint && (
                       <span className="text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
@@ -601,10 +617,19 @@ export function ShadowPaperPanel({
                 valB: `${b.actual_win_rate_pct.toFixed(1)}% / ${b.avg_pred_prob_pct.toFixed(1)}%`,
               },
               {
-                label: '校準誤差 (ECE)',
+                label: '平均校準偏差',
                 valC: `${c.calibration_error_pct.toFixed(2)}%`,
                 valB: `${b.calibration_error_pct.toFixed(2)}%`,
               },
+              ...(typeof c.binned_ece_pct === 'number'
+                ? [
+                    {
+                      label: '分箱 ECE (10-bin)',
+                      valC: `${c.binned_ece_pct.toFixed(2)}%`,
+                      valB: `${(b.binned_ece_pct ?? 0).toFixed(2)}%`,
+                    },
+                  ]
+                : []),
               {
                 label: '逆向選擇中招率',
                 valC: `${c.adverse_selection_rate_pct.toFixed(1)}%`,
@@ -804,7 +829,7 @@ export function ShadowPaperPanel({
                               'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-[#CBD5E1]',
                           };
                           const fillMeta = getFillBadgeMeta(row.fill_status);
-                          const attrMeta = getAttributionMeta(row.attribution);
+                          const attrMeta = getAttributionMeta(row.attribution, row.fill_status);
                           return (
                             <div
                               key={row.trade_uid}
@@ -847,7 +872,9 @@ export function ShadowPaperPanel({
                                 >
                                   {row.net_pnl != null
                                     ? `${row.net_pnl >= 0 ? '+' : ''}$${row.net_pnl.toFixed(2)}`
-                                    : '待結算'}
+                                    : row.fill_status === 'FILLED'
+                                      ? '待結算'
+                                      : '未成交'}
                                 </span>
                               </div>
                               <div className={`text-[11px] ${attrMeta.className}`}>
@@ -880,7 +907,7 @@ export function ShadowPaperPanel({
                                   'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-[#CBD5E1]',
                               };
                               const fillMeta = getFillBadgeMeta(row.fill_status);
-                              const attrMeta = getAttributionMeta(row.attribution);
+                              const attrMeta = getAttributionMeta(row.attribution, row.fill_status);
                               return (
                                 <tr key={row.trade_uid}>
                                   <td className="py-2 pr-3">
@@ -920,7 +947,9 @@ export function ShadowPaperPanel({
                                   >
                                     {row.net_pnl != null
                                       ? `${row.net_pnl >= 0 ? '+' : ''}$${row.net_pnl.toFixed(2)}`
-                                      : '待結算'}
+                                      : row.fill_status === 'FILLED'
+                                        ? '待結算'
+                                        : '未成交'}
                                   </td>
                                   <td className={`whitespace-nowrap py-2 pr-3 text-[11.5px] ${attrMeta.className}`}>
                                     {attrMeta.label}

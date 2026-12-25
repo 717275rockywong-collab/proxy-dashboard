@@ -24,6 +24,7 @@ export interface LedgerMetrics {
   actual_win_rate_pct: number;
   avg_pred_prob_pct: number;
   calibration_error_pct: number;
+  binned_ece_pct?: number;
   adverse_selection_count: number;
   adverse_selection_rate_pct: number;
 }

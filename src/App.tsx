@@ -211,12 +211,10 @@ export function App() {
     } catch (err) {
       if (reqId !== requestIdRef.current) return;
       if (timedOut) {
-        setLiveData(null);
         setApiError('連線逾時（>6s）');
       } else if (err instanceof DOMException && err.name === 'AbortError') {
         return;
       } else {
-        setLiveData(null);
         setApiError(err instanceof Error ? err.message : '無法連線至影子後端');
       }
     } finally {
@@ -230,6 +228,19 @@ export function App() {
     }
   }, []);
 
+  const handleToggleLiveSync = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    setLiveSync((prev) => {
+      const resolved = typeof next === 'function' ? next(prev) : next;
+      if (!resolved) {
+        requestIdRef.current += 1;
+        activeAbortRef.current?.abort();
+        activeAbortRef.current = null;
+        setApiLoading(false);
+      }
+      return resolved;
+    });
+  }, []);
+
   const handleSaveApiBase = useCallback((url: string) => {
     const cleaned = url.trim().replace(/\/+$/, '');
     lastEvalTsRef.current = null;
@@ -238,6 +249,9 @@ export function App() {
     setDownSeries([]);
     setTrendData([]);
     setWindowRemaining(null);
+    setLiveData(null);
+    setApiError(null);
+    setApiLoading(false);
     setApiBase(cleaned);
     try {
       window.localStorage.setItem('shadow_api_url', cleaned);
@@ -253,13 +267,6 @@ export function App() {
       requestIdRef.current += 1;
       activeAbortRef.current?.abort();
       activeAbortRef.current = null;
-      setApiLoading(false);
-      if (!apiBase) {
-        latestRemainingRef.current = null;
-        setLiveData(null);
-        setApiError(null);
-        setWindowRemaining(null);
-      }
       return;
     }
 
@@ -407,24 +414,32 @@ export function App() {
       : typeof liveData?.last_eval?.strike_k === 'number' && liveData.last_eval.strike_k > 0
         ? liveData.last_eval.strike_k
         : null;
+  const evalMatchesWindow =
+    !liveData?.active_window?.window_id ||
+    !liveData?.last_eval?.window_id ||
+    liveData.active_window.window_id === liveData.last_eval.window_id;
   const upAsk =
-    liveData?.active_window?.up_best_ask ?? liveData?.last_eval?.up_best_ask ?? null;
+    liveData?.active_window?.up_best_ask ??
+    (evalMatchesWindow ? liveData?.last_eval?.up_best_ask : null) ??
+    null;
   const downAsk =
-    liveData?.active_window?.down_best_ask ?? liveData?.last_eval?.dn_best_ask ?? null;
+    liveData?.active_window?.down_best_ask ??
+    (evalMatchesWindow ? liveData?.last_eval?.dn_best_ask : null) ??
+    null;
   const upFairProbPct =
-    typeof liveData?.last_eval?.up_p_fair === 'number'
+    evalMatchesWindow && typeof liveData?.last_eval?.up_p_fair === 'number'
       ? liveData.last_eval.up_p_fair * 100
       : null;
   const downFairProbPct =
-    typeof liveData?.last_eval?.dn_p_fair === 'number'
+    evalMatchesWindow && typeof liveData?.last_eval?.dn_p_fair === 'number'
       ? liveData.last_eval.dn_p_fair * 100
       : null;
   const upEvPct =
-    typeof liveData?.last_eval?.up_ev === 'number'
+    evalMatchesWindow && typeof liveData?.last_eval?.up_ev === 'number'
       ? liveData.last_eval.up_ev * 100
       : null;
   const downEvPct =
-    typeof liveData?.last_eval?.dn_ev === 'number'
+    evalMatchesWindow && typeof liveData?.last_eval?.dn_ev === 'number'
       ? liveData.last_eval.dn_ev * 100
       : null;
 
@@ -501,14 +516,14 @@ export function App() {
 
             <div
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium transition-all duration-200 ${
-                liveData
+                liveData && !apiError
                   ? 'bg-[#10B981]/[0.14] text-[#059669] ring-1 ring-[#10B981]/25 dark:bg-[#10B981]/[0.16] dark:text-[#34D399] dark:ring-[#10B981]/30'
-                  : apiError
+                  : apiError && !liveData
                     ? 'bg-rose-500/[0.14] text-rose-600 ring-1 ring-rose-500/25 dark:text-rose-300'
                     : 'bg-[#F59E0B]/[0.14] text-[#D97706] ring-1 ring-[#F59E0B]/25 dark:bg-[#F59E0B]/[0.15] dark:text-[#FBBF24] dark:ring-[#F59E0B]/30'
               }`}
             >
-              {liveData ? (
+              {liveData && !apiError ? (
                 <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
               ) : apiError ? (
                 <AlertTriangle className="h-3.5 w-3.5" strokeWidth={2.2} />
@@ -516,7 +531,15 @@ export function App() {
                 <Pause className="h-3.5 w-3.5" strokeWidth={2.3} />
               )}
               <span>
-                {liveData ? '即時同步' : apiError ? '連線失敗' : apiBase && !liveSync ? '暫停刷新' : '未連線'}
+                {liveData && !apiError
+                  ? '即時同步'
+                  : apiError && liveData
+                    ? '同步異常'
+                    : apiError
+                      ? '連線失敗'
+                      : apiBase && !liveSync
+                        ? '暫停刷新'
+                        : '未連線'}
               </span>
             </div>
           </div>
@@ -530,13 +553,15 @@ export function App() {
                 {TAB_TITLES[activeTab]}
               </h1>
               <span className="text-[12.5px] font-medium text-slate-500 dark:text-[#8B92A5]">
-                {liveData
+                {liveData && !apiError
                   ? `目前運行：方案 C（主帳本）· /paper.json 即時連線${lastUpdatedTs ? `（${new Date(lastUpdatedTs).toLocaleTimeString('zh-Hant', { hour12: false })}）` : ''}`
-                  : apiError
-                    ? '目前運行：方案 C（主帳本）· 後端連線失敗'
-                    : apiBase && !liveSync
-                      ? '目前運行：方案 C（主帳本）· 已暫停自動刷新（後端照常運行）'
-                      : '目前運行：方案 C（主帳本）· 尚未連線 /paper.json（停用假數據）'}
+                  : apiError && liveData
+                    ? `目前運行：方案 C（主帳本）· 更新失敗（${apiError}），顯示上次數據`
+                    : apiError
+                      ? '目前運行：方案 C（主帳本）· 後端連線失敗'
+                      : apiBase && !liveSync
+                        ? '目前運行：方案 C（主帳本）· 已暫停自動刷新（後端照常運行）'
+                        : '目前運行：方案 C（主帳本）· 尚未連線 /paper.json（停用假數據）'}
               </span>
             </div>
 
@@ -564,14 +589,14 @@ export function App() {
               <div
                 id="connection-status-badge"
                 className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-all duration-200 ${
-                  liveData
+                  liveData && !apiError
                     ? 'bg-[#10B981]/[0.13] text-[#059669] ring-1 ring-[#10B981]/25 dark:bg-[#10B981]/[0.15] dark:text-[#10B981]'
-                    : apiError
+                    : apiError && !liveData
                       ? 'bg-rose-500/[0.13] text-rose-600 ring-1 ring-rose-500/25 dark:text-rose-300'
                       : 'bg-[#F59E0B]/[0.13] text-[#D97706] ring-1 ring-[#F59E0B]/25 dark:bg-[#F59E0B]/[0.14] dark:text-[#F59E0B]'
                 }`}
               >
-                {liveData ? (
+                {liveData && !apiError ? (
                   <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
                 ) : apiError ? (
                   <AlertTriangle className="h-3.5 w-3.5" strokeWidth={2.2} />
@@ -579,13 +604,15 @@ export function App() {
                   <Pause className="h-3.5 w-3.5" strokeWidth={2.3} />
                 )}
                 <span>
-                  {liveData
+                  {liveData && !apiError
                     ? '即時同步：方案 C'
-                    : apiError
-                      ? '後端連線失敗'
-                      : apiBase && !liveSync
-                        ? '已暫停刷新'
-                        : '待連線 /paper.json'}
+                    : apiError && liveData
+                      ? '同步異常（舊數據）'
+                      : apiError
+                        ? '後端連線失敗'
+                        : apiBase && !liveSync
+                          ? '已暫停刷新'
+                          : '待連線 /paper.json'}
                 </span>
               </div>
             </div>
@@ -757,7 +784,7 @@ export function App() {
                     <button
                       id="power-toggle-btn"
                       type="button"
-                      onClick={() => setLiveSync((s) => !s)}
+                      onClick={() => handleToggleLiveSync((s) => !s)}
                       aria-label={liveSync ? '暫停前端自動刷新（不影響後端）' : '恢復前端自動刷新'}
                       title={liveSync ? '暫停前端自動刷新（不影響後端運行）' : '恢復前端自動刷新'}
                       className={`flex h-[56px] w-[56px] cursor-pointer items-center justify-center rounded-full bg-[#3B82F6] text-white transition-all duration-200 hover:scale-[1.04] hover:bg-[#4F90F8] active:scale-[0.94] sm:h-[66px] sm:w-[66px] ${
@@ -1054,7 +1081,7 @@ export function App() {
                     </div>
                     <ToggleSwitch
                       checked={liveSync}
-                      onChange={setLiveSync}
+                      onChange={handleToggleLiveSync}
                       ariaLabel="切換自動同步"
                       size="sm"
                     />
@@ -1383,6 +1410,7 @@ export function App() {
             </div>
           ) : activeTab === 'connections' ? (
             <ShadowPaperPanel
+              key={apiBase}
               apiBase={apiBase}
               data={liveData}
               error={apiError}
@@ -1391,7 +1419,7 @@ export function App() {
               lastUpdatedTs={lastUpdatedTs}
               onSaveApiBase={handleSaveApiBase}
               onRefresh={() => fetchPaperSnapshot(apiBase)}
-              onToggleLiveSync={setLiveSync}
+              onToggleLiveSync={handleToggleLiveSync}
             />
           ) : activeTab === 'proxies' ? (
             <div className="flex flex-col gap-4">
@@ -1461,7 +1489,7 @@ export function App() {
                   <span>自動同步 /paper.json 已暫停，暫時未讀取最新狀態桶數據。</span>
                   <button
                     type="button"
-                    onClick={() => setLiveSync(true)}
+                    onClick={() => handleToggleLiveSync(true)}
                     className="cursor-pointer rounded-xl bg-[#3B82F6] px-3.5 py-1.5 text-[12.5px] font-medium text-white hover:bg-[#4F90F8]"
                   >
                     恢復即時同步

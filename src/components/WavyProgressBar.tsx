@@ -4,12 +4,14 @@ interface WavyProgressBarProps {
   percent: number; // 0 to 100
   activeColor?: string;
   trackColor?: string;
+  ariaLabel?: string;
 }
 
 export function WavyProgressBar({
   percent,
   activeColor = '#3B82F6',
   trackColor = 'var(--wave-track)',
+  ariaLabel = '上線閘門進度',
 }: WavyProgressBarProps) {
   const clamped = Math.max(0, Math.min(100, percent));
   const viewWidth = 260;
@@ -29,7 +31,7 @@ export function WavyProgressBar({
       d += i === 0 ? `M ${x.toFixed(2)} ${y.toFixed(2)}` : ` L ${x.toFixed(2)} ${y.toFixed(2)}`;
     }
     return d;
-  }, [splitX]);
+  }, [splitX, midY]);
 
   return (
     <div
@@ -38,7 +40,7 @@ export function WavyProgressBar({
       aria-valuenow={Math.round(clamped)}
       aria-valuemin={0}
       aria-valuemax={100}
-      aria-label="訂閱流量使用進度"
+      aria-label={ariaLabel}
     >
       <svg
         viewBox={`0 0 ${viewWidth} ${viewHeight}`}
