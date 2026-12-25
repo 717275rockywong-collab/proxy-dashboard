@@ -297,6 +297,25 @@ export function App() {
     window.setTimeout(() => setCopiedApi(false), 1800);
   };
 
+  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
+
+  const handleCopyCmd = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+    }
+    setCopiedCmd(id);
+    window.setTimeout(() => setCopiedCmd((cur) => (cur === id ? null : cur)), 1800);
+  };
+
   const handleRefreshGate = () => {
     if (refreshingGate) return;
     setRefreshingGate(true);
@@ -308,6 +327,19 @@ export function App() {
 
   // Derived Plan C metrics strictly from live /paper.json (no fabricated fallback numbers)
   const bankroll = liveData?.plan_c?.bankroll ?? null;
+  const peakBankroll =
+    typeof liveData?.watchdog?.daily_peak_bankroll === 'number' &&
+    liveData.watchdog.daily_peak_bankroll > 0
+      ? liveData.watchdog.daily_peak_bankroll
+      : null;
+  const backendVersion = liveData?.strategy_version ?? null;
+  const isBackendV4 = Boolean(backendVersion?.includes('v4'));
+  const evalReason = liveData?.last_eval?.status_reason ?? '';
+  const activeGuardAlert = evalReason.startsWith('VOL_SHOCK_PAUSE')
+    ? { label: '波動驟升暫停', detail: evalReason, tone: 'rose' as const }
+    : evalReason.startsWith('STRIKE_K_UNVERIFIED')
+      ? { label: '基準價未驗證跳過', detail: evalReason, tone: 'amber' as const }
+      : null;
   const settledTrades = liveData?.plan_c?.settled_trades ?? null;
   const blockedSignals = liveData?.plan_c?.blocked_by_bandit ?? null;
   const dailyDrawdownPct = liveData?.watchdog
@@ -488,6 +520,19 @@ export function App() {
                         />
                         {isRunning ? (inEntryZone ? '可評估窗口' : '觀望等待') : '已暫停'}
                       </span>
+                      {activeGuardAlert && (
+                        <span
+                          title={activeGuardAlert.detail}
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                            activeGuardAlert.tone === 'rose'
+                              ? 'bg-rose-500/[0.15] text-rose-600 ring-1 ring-rose-500/25 dark:text-rose-300'
+                              : 'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300'
+                          }`}
+                        >
+                          <AlertTriangle className="h-3 w-3" />
+                          {activeGuardAlert.label}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-3.5">
@@ -502,15 +547,28 @@ export function App() {
                           <span className="rounded-md border border-[#3B82F6]/25 bg-[#3B82F6]/[0.12] px-2 py-0.5 text-[11px] font-semibold text-[#2563EB] dark:border-[#3B82F6]/30 dark:bg-[#3B82F6]/[0.18] dark:text-[#60A5FA]">
                             方案 C 主帳本
                           </span>
+                          <span
+                            className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                              !backendVersion
+                                ? 'border-slate-900/[0.06] bg-slate-900/[0.04] text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]'
+                                : isBackendV4
+                                  ? 'border-[#10B981]/25 bg-[#10B981]/[0.12] text-[#059669] dark:text-[#34D399]'
+                                  : 'border-amber-500/25 bg-amber-500/[0.12] text-amber-700 dark:text-amber-300'
+                            }`}
+                            title={backendVersion || '尚未連線後端（顯示 v4 基準）'}
+                          >
+                            {!backendVersion
+                              ? 'v4 基準'
+                              : isBackendV4
+                                ? 'v4 策略'
+                                : '舊版後端'}
+                          </span>
                           <span className="rounded-md border border-slate-900/[0.06] bg-slate-900/[0.04] px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]">
                             唯讀影子
                           </span>
-                          <span className="rounded-md border border-slate-900/[0.06] bg-slate-900/[0.04] px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]">
-                            Late-Window
-                          </span>
                         </div>
                         <p className="mt-1 text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                          單一影子引擎運行中：方案 C 為唯一主帳本，6 個狀態桶屬於方案 C 內部分類。
+                          單一影子引擎：方案 C 為主帳本，6 個狀態桶屬其內部分類。
                         </p>
                       </div>
                     </div>
@@ -687,6 +745,12 @@ export function App() {
                   <p className="text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
                     三個帳本來自同一套後端引擎；方案 B 同純探針只作對照紀錄，唔會切換正在運行嘅策略。
                   </p>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10.5px] text-slate-500 dark:text-[#8B92A5]">
+                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">CLOB WS+REST</span>
+                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">方差對齊 Student-t</span>
+                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">市場先驗 α=0.70</span>
+                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">波動驟升暫停</span>
+                  </div>
                 </div>
 
                 <div className="bento-card flex min-h-[68px] flex-col items-start justify-between gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:px-5">
@@ -933,6 +997,11 @@ export function App() {
                         {bankroll != null ? 'USD' : '待連線'}
                       </span>
                     </div>
+                    {peakBankroll != null && (
+                      <div className="tabular-nums mt-0.5 text-[11px] text-slate-500 dark:text-[#8B92A5]">
+                        當日峰值 ${peakBankroll.toFixed(2)}（peak-to-trough 回撤基準）
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-col gap-2.5">
@@ -1042,7 +1111,7 @@ export function App() {
                 <div className="bento-card flex flex-col gap-3 overflow-hidden pt-5">
                   <div className="flex flex-wrap items-center justify-between gap-3 px-6">
                     <h2 className="text-[15px] font-semibold text-slate-900 dark:text-white">
-                      BTC 5m 模型公允勝率趨勢（Student-t）
+                      BTC 5m 模型勝率趨勢（方差對齊 Student-t · TWAP60）
                     </h2>
 
                     <div className="flex items-center gap-5 text-[12.5px] text-slate-500 dark:text-[#8B92A5]">
@@ -1239,40 +1308,154 @@ export function App() {
             </div>
           ) : activeTab === 'config' ? (
             <div className="flex flex-col gap-4">
-              <div className="bento-card px-5 py-3.5 text-[13px] text-slate-500 dark:text-[#8B92A5]">
-                以下參數適用於目前運行中嘅 <strong className="font-semibold text-slate-900 dark:text-white">方案 C（主帳本）</strong>；方案 B 僅為無軟封禁／熔斷嘅對照帳本。
+              <div className="bento-card flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 text-[13px] text-slate-500 dark:text-[#8B92A5]">
+                <span>
+                  以下參數對應 <strong className="font-semibold text-slate-900 dark:text-white">方案 C（主帳本 · v4 預設基準）</strong>；方案 B 僅為無軟封禁／熔斷嘅對照帳本。
+                </span>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold ${
+                    !backendVersion
+                      ? 'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-[#CBD5E1]'
+                      : isBackendV4
+                        ? 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]'
+                        : 'bg-amber-500/[0.15] text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {!backendVersion
+                    ? '未連線（顯示 v4 預設）'
+                    : isBackendV4
+                      ? `已同步：${backendVersion}`
+                      : `目前後端為 ${backendVersion}（重啟後生效 v4）`}
+                </span>
               </div>
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                {[
-                  ['Late-Window 進場時間', 'T ∈ [16s, 90s]（≤15s 禁開倉）'],
-                  ['目標賣一價區間', '$0.15 – $0.94（TWAP60 價值區）'],
-                  ['Student-t 自由度', 'ν = 5.0（範圍 3–5）'],
-                  ['EWMA 波動率混合', 'λ = 0.96（30% 快 + 70% 10m）'],
-                  ['基準安全邊際 Base_Edge', '3.00%（扣費與滑點後淨 EV）'],
-                  ['分數凱利 / 分層上限', '0.18 × f*（價值 2% / 高勝率 4%）'],
-                  ['擬真執行延遲', '隨機 150 – 250 ms + Book Walking'],
-                  ['Hard Watchdog 熔斷', '日回撤 ≥ 3.5% 或連虧 ≥ 5 輪'],
-                ].map(([k, v]) => (
-                  <div key={k} className="bento-card flex items-center justify-between p-5">
-                    <span className="text-[13.5px] text-slate-500 dark:text-[#8B92A5]">{k}</span>
-                    <span className="tabular-nums text-[13.5px] font-semibold text-slate-900 dark:text-white">
-                      {v}
-                    </span>
+
+              {[
+                {
+                  title: '定價與波動率模型（v4）',
+                  items: [
+                    ['Student-t 肥尾修正', 'ν = 5.0 · 方差對齊 √(ν/(ν-2))'],
+                    ['TWAP60 區間統一', '統一 60 整數秒 [end-59, end]'],
+                    ['預言機誤差下限', 'max($4.5, 2.0 bps) + 即時基差漂移'],
+                    ['開盤基準價 K 保護', 'REQUIRE_EXACT_STRIKE = true（禁 fallback）'],
+                    ['不對稱波動率混合', 'max(30/70 混合, λ_fast=0.82 快 EMA)'],
+                    ['波動驟升保護', 'VOL_SHOCK_RATIO > 2.2× 暫停開倉'],
+                  ],
+                },
+                {
+                  title: '進場過濾與市場先驗',
+                  items: [
+                    ['Late-Window 進場時間', 'T ∈ [16s, 90s]（≤15s 禁開倉）'],
+                    ['目標賣一價區間', '$0.15 – $0.94（TWAP60 價值區）'],
+                    ['市場先驗收縮 α', '0.70 × 模型 + 0.30 × 盤口中價（spread ≤ 0.12）'],
+                    ['分價位最小安全邊際', '<$0.50: 4.50% / ≥$0.50: 3.00%'],
+                    ['分數凱利 / 分層上限', '0.18 × f*（<$0.70: 2% / ≥$0.70: 4%）'],
+                    ['同窗對沖鎖 / 錯過冷卻', '單窗限單邊 · 滑點錯過後 5s 重評'],
+                  ],
+                },
+                {
+                  title: '撮合、歸因與風控護欄',
+                  items: [
+                    ['Polymarket 盤口源', 'CLOB 唯讀 WebSocket + REST Fallback'],
+                    ['延遲撮合與重算', '150–250ms 後重算 p_true · 須 ≥ min_fill_edge'],
+                    ['逆向選擇歸因閾值', '波動率縮放（1.3σ·√dt）+ 可變現 best_bid'],
+                    ['贏單保護', 'WIN_WITH_ADVERSE 標記但不扣減 W_k'],
+                    ['Hard Watchdog 熔斷', '當日峰值回撤 ≥ 3.5% 或連虧 ≥ 5 輪'],
+                    ['軟封禁狀態區分', '獨立紀錄 BLOCKED_SOFT_BAN（不混滑點）'],
+                  ],
+                },
+              ].map((group) => (
+                <div key={group.title} className="flex flex-col gap-2.5">
+                  <h3 className="px-1 text-[13px] font-semibold text-slate-600 dark:text-[#CBD5E1]">
+                    {group.title}
+                  </h3>
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    {group.items.map(([k, v]) => (
+                      <div key={k} className="bento-card flex items-center justify-between gap-3 p-4 sm:p-5">
+                        <span className="text-[13px] text-slate-500 dark:text-[#8B92A5]">{k}</span>
+                        <span className="tabular-nums text-right text-[13px] font-semibold text-slate-900 dark:text-white">
+                          {v}
+                        </span>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
+                </div>
+              ))}
             </div>
           ) : (
-            <div className="bento-card flex flex-col gap-3 p-6">
-              <h2 className="text-[16px] font-semibold text-slate-900 dark:text-white">
-                Python 離線 Platt Scaling 校準指令
-              </h2>
-              <p className="text-[13px] text-slate-500 dark:text-[#8B92A5]">
-                當影子資料庫累積 ≥ 30 筆已結算交易後，可執行以下指令產出校準檔 <code className="rounded bg-slate-900/[0.06] px-1.5 py-0.5 dark:bg-white/[0.08]">calibration.json</code>：
-              </p>
-              <pre className="overflow-x-auto rounded-xl bg-slate-900 p-4 text-[12.5px] text-slate-100 dark:bg-[#0B0D13]">
-                python3 scripts/calibrate_platt.py --db /data/shadow.db --out /data/calibration.json
-              </pre>
+            <div className="flex flex-col gap-4">
+              {(() => {
+                const calCmd =
+                  'python3 scripts/calibrate_platt.py --db /data/shadow.db --ticks-dir /data/raw --method temp --min-samples 200 --out /data/calibration.json';
+                const diagCmd = 'python3 scripts/diagnose_windows.py --db /data/shadow.db';
+                return (
+                  <>
+                    <div className="bento-card flex flex-col gap-3 p-6">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-[16px] font-semibold text-slate-900 dark:text-white">
+                          Python 離線 Walk-Forward 校準指令（v4）
+                        </h2>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyCmd('cal', calCmd)}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-900/[0.08] px-2.5 text-[12px] font-medium text-slate-600 transition-colors hover:bg-slate-900/[0.05] dark:border-white/[0.08] dark:text-[#CBD5E1] dark:hover:bg-white/[0.06]"
+                        >
+                          {copiedCmd === 'cal' ? (
+                            <span className="inline-flex items-center gap-1 text-[#059669] dark:text-[#34D399]">
+                              <Check className="h-3.5 w-3.5" />
+                              已複製
+                            </span>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" />
+                              複製
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <p className="text-[13px] text-slate-500 dark:text-[#8B92A5]">
+                        改用全窗口 <code className="rounded bg-slate-900/[0.06] px-1.5 py-0.5 dark:bg-white/[0.08]">ticks_*.jsonl</code> 樣本消除選擇偏誤並按窗口去重（樣本 ≥ 200），嚴格採時間順序 <strong className="text-slate-700 dark:text-[#E5E7EB]">80/20 Walk-Forward OOS Brier</strong> 閘門；無改善會拒絕覆寫 <code className="rounded bg-slate-900/[0.06] px-1.5 py-0.5 dark:bg-white/[0.08]">calibration.json</code>：
+                      </p>
+                      <pre className="overflow-x-auto rounded-xl bg-slate-900 p-4 text-[12.5px] text-slate-100 dark:bg-[#0B0D13]">
+                        {calCmd}
+                      </pre>
+                      <p className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
+                        提示：樣本數足夠大時可改用 <code className="rounded bg-slate-900/[0.06] px-1 py-0.5 dark:bg-white/[0.08]">--method platt</code>；不加 <code className="rounded bg-slate-900/[0.06] px-1 py-0.5 dark:bg-white/[0.08]">--ticks-dir</code> 則自動按 <code className="rounded bg-slate-900/[0.06] px-1 py-0.5 dark:bg-white/[0.08]">(window_id, direction)</code> 去重並優先取未經 Bandit 截斷嘅 <code className="rounded bg-slate-900/[0.06] px-1 py-0.5 dark:bg-white/[0.08]">plan_b</code> 成交。
+                      </p>
+                    </div>
+
+                    <div className="bento-card flex flex-col gap-3 p-6">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-[16px] font-semibold text-slate-900 dark:text-white">
+                          唯讀離線診斷報表（diagnose_windows.py）
+                        </h2>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyCmd('diag', diagCmd)}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-900/[0.08] px-2.5 text-[12px] font-medium text-slate-600 transition-colors hover:bg-slate-900/[0.05] dark:border-white/[0.08] dark:text-[#CBD5E1] dark:hover:bg-white/[0.06]"
+                        >
+                          {copiedCmd === 'diag' ? (
+                            <span className="inline-flex items-center gap-1 text-[#059669] dark:text-[#34D399]">
+                              <Check className="h-3.5 w-3.5" />
+                              已複製
+                            </span>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" />
+                              複製
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <p className="text-[13px] text-slate-500 dark:text-[#8B92A5]">
+                        唯讀檢視本地 TWAP60 vs 官方結算吻合率、三個價格帶（<code className="rounded bg-slate-900/[0.06] px-1 py-0.5 dark:bg-white/[0.08]">[0.15,0.40)</code> / <code className="rounded bg-slate-900/[0.06] px-1 py-0.5 dark:bg-white/[0.08]">[0.40,0.70)</code> / <code className="rounded bg-slate-900/[0.06] px-1 py-0.5 dark:bg-white/[0.08]">[0.70,0.94]</code>）勝率與損益、以及 <code className="rounded bg-slate-900/[0.06] px-1 py-0.5 dark:bg-white/[0.08]">BLOCKED_SOFT_BAN</code> / 滑點跳過分佈：
+                      </p>
+                      <pre className="overflow-x-auto rounded-xl bg-slate-900 p-4 text-[12.5px] text-slate-100 dark:bg-[#0B0D13]">
+                        {diagCmd}
+                      </pre>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           )}
         </main>

@@ -116,6 +116,8 @@ export interface PaperPayload {
   watchdog?: {
     kill_switch_active: boolean;
     trigger_reason?: string | null;
+    daily_start_bankroll?: number;
+    daily_peak_bankroll?: number;
     daily_drawdown_pct: number;
     consecutive_losses: number;
   };

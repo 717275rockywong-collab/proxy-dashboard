@@ -135,14 +135,105 @@ function formatSignalTime(ts: number): string {
   });
 }
 
-function getFillBadgeClass(status: string): string {
+function getFillBadgeMeta(status: string): { label: string; className: string } {
   if (status === 'FILLED') {
-    return 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]';
+    return {
+      label: 'FILLED · 成交',
+      className: 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]',
+    };
+  }
+  if (status === 'BLOCKED_SOFT_BAN') {
+    return {
+      label: 'BLOCKED_SOFT_BAN · 軟封禁',
+      className: 'bg-fuchsia-500/[0.14] text-fuchsia-700 dark:text-fuchsia-300',
+    };
+  }
+  if (status === 'BLOCKED_WATCHDOG') {
+    return {
+      label: 'BLOCKED_WATCHDOG · 熔斷',
+      className: 'bg-rose-500/[0.14] text-rose-600 dark:text-rose-400',
+    };
   }
   if (status.includes('MISSED') || status.includes('SKIP')) {
-    return 'bg-amber-500/[0.15] text-amber-700 dark:text-amber-300';
+    return {
+      label: `${status} · 滑點/EV未過`,
+      className: 'bg-amber-500/[0.15] text-amber-700 dark:text-amber-300',
+    };
   }
-  return 'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-[#CBD5E1]';
+  return {
+    label: status,
+    className: 'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-[#CBD5E1]',
+  };
+}
+
+function getAttributionMeta(attr?: string | null): { label: string; className: string } {
+  if (!attr) {
+    return { label: '--', className: 'text-slate-400 dark:text-[#8B92A5]' };
+  }
+  if (attr === 'CLEAN_WIN') {
+    return { label: 'CLEAN_WIN', className: 'text-[#059669] dark:text-[#34D399] font-medium' };
+  }
+  if (attr === 'WIN_WITH_ADVERSE') {
+    return {
+      label: 'WIN_WITH_ADVERSE（不扣 W_k）',
+      className: 'text-amber-600 dark:text-amber-300 font-medium',
+    };
+  }
+  if (attr === 'ADVERSE_SELECTION') {
+    return {
+      label: 'ADVERSE_SELECTION（罰 -0.25）',
+      className: 'text-rose-500 dark:text-rose-400 font-medium',
+    };
+  }
+  return { label: attr, className: 'text-slate-500 dark:text-[#8B92A5]' };
+}
+
+function getEvalStatusMeta(reason: string): { hint: string; className: string } {
+  if (reason.startsWith('VOL_SHOCK_PAUSE')) {
+    return {
+      hint: '短期波動驟升，暫停新開倉',
+      className:
+        'bg-rose-500/[0.14] text-rose-600 ring-1 ring-rose-500/25 dark:text-rose-300',
+    };
+  }
+  if (reason.startsWith('STRIKE_K_UNVERIFIED')) {
+    return {
+      hint: '開盤基準價屬 Fallback，Fail-Closed 跳過',
+      className:
+        'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300',
+    };
+  }
+  if (reason.startsWith('FEED_')) {
+    return {
+      hint: '行情源異常，Fail-Closed 暫停',
+      className:
+        'bg-rose-500/[0.14] text-rose-600 ring-1 ring-rose-500/25 dark:text-rose-300',
+    };
+  }
+  if (reason.startsWith('SIGNAL_')) {
+    return {
+      hint: '通過邊際門檻，觸發候選訊號',
+      className:
+        'bg-[#10B981]/[0.14] text-[#059669] ring-1 ring-[#10B981]/25 dark:text-[#34D399]',
+    };
+  }
+  if (reason.includes('BELOW_EDGE')) {
+    return {
+      hint: '淨 EV 未過分價位安全邊際',
+      className:
+        'bg-[#3B82F6]/[0.12] text-[#2563EB] dark:text-[#60A5FA]',
+    };
+  }
+  if (reason.startsWith('NO_ENTRY_FINAL_15S')) {
+    return {
+      hint: '最後 15 秒強制禁開倉',
+      className: 'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-[#CBD5E1]',
+    };
+  }
+  return {
+    hint: '',
+    className: 'bg-[#3B82F6]/[0.12] text-[#2563EB] dark:text-[#60A5FA]',
+  };
 }
 
 export function ShadowPaperPanel({
@@ -222,7 +313,7 @@ export function ShadowPaperPanel({
         </form>
       </div>
 
-      {/* Engine Architecture Notice */}
+      {/* Engine Architecture Notice + Backend Version Indicator */}
       <div className="bento-card flex flex-wrap items-center justify-between gap-2.5 border-[#3B82F6]/20 px-4 py-3 text-[12.5px]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#3B82F6] px-2.5 py-0.5 text-[11.5px] font-semibold text-white">
@@ -235,6 +326,19 @@ export function ShadowPaperPanel({
           <span className="rounded-full border border-amber-500/20 bg-amber-500/[0.1] px-2.5 py-0.5 text-[11.5px] text-amber-700 dark:text-amber-300">
             純探針：僅訊號被攔截時記錄
           </span>
+          {data?.strategy_version && (
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                data.strategy_version.includes('v4')
+                  ? 'bg-[#10B981]/[0.14] text-[#059669] ring-1 ring-[#10B981]/25 dark:text-[#34D399]'
+                  : 'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300'
+              }`}
+            >
+              {data.strategy_version.includes('v4')
+                ? '後端已升至 v4'
+                : `後端舊版 (${data.strategy_version})`}
+            </span>
+          )}
         </div>
         <span className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
           全部屬於同一個影子引擎，唔係多套獨立策略。
@@ -318,7 +422,9 @@ export function ShadowPaperPanel({
             </div>
 
             <div className="bento-card p-4">
-              <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">Hard Watchdog</div>
+              <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
+                Hard Watchdog（峰值回撤）
+              </div>
               <div className="mt-1.5 text-[14px] font-semibold">
                 {data.watchdog?.kill_switch_active ? (
                   <span className="text-rose-500">已鎖定熔斷</span>
@@ -327,8 +433,12 @@ export function ShadowPaperPanel({
                 )}
               </div>
               <div className="tabular-nums mt-1 text-[11px] text-slate-500 dark:text-[#8B92A5]">
-                連虧 {data.watchdog?.consecutive_losses ?? 0} | 日回撤{' '}
+                連虧 {data.watchdog?.consecutive_losses ?? 0} | 回撤{' '}
                 {((data.watchdog?.daily_drawdown_pct ?? 0) * 100).toFixed(2)}%
+                {typeof data.watchdog?.daily_peak_bankroll === 'number' &&
+                data.watchdog.daily_peak_bankroll > 0
+                  ? ` · 峰值 $${data.watchdog.daily_peak_bankroll.toFixed(2)}`
+                  : ''}
               </div>
             </div>
 
@@ -347,50 +457,62 @@ export function ShadowPaperPanel({
           </div>
 
           {/* Live TWAP60 Evaluation Telemetry */}
-          {data.last_eval && (
-            <div className="bento-card flex flex-col gap-2 p-4 text-[12.5px]">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-slate-900 dark:text-white">
-                  即時評估診斷（方案 C）· {data.last_eval.window_id}
-                </span>
-                <span className="tabular-nums rounded-full bg-[#3B82F6]/[0.12] px-2.5 py-0.5 text-[11.5px] font-medium text-[#2563EB] dark:text-[#60A5FA]">
-                  {data.last_eval.status_reason}
-                </span>
+          {data.last_eval && (() => {
+            const evMeta = getEvalStatusMeta(data.last_eval.status_reason);
+            return (
+              <div className="bento-card flex flex-col gap-2.5 p-4 text-[12.5px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900 dark:text-white">
+                    即時評估診斷（方案 C）· {data.last_eval.window_id}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {evMeta.hint && (
+                      <span className="text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
+                        {evMeta.hint}
+                      </span>
+                    )}
+                    <span
+                      className={`tabular-nums rounded-full px-2.5 py-0.5 text-[11.5px] font-medium ${evMeta.className}`}
+                    >
+                      {data.last_eval.status_reason}
+                    </span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 tabular-nums text-slate-600 dark:text-[#CBD5E1] sm:grid-cols-4">
+                  <div>
+                    <span className="text-slate-400 dark:text-[#8B92A5]">剩餘 / T_eff：</span>
+                    {data.last_eval.time_remaining_s.toFixed(0)}s / {data.last_eval.t_eff_s.toFixed(1)}s
+                  </div>
+                  <div>
+                    <span className="text-slate-400 dark:text-[#8B92A5]">基準 K：</span>$
+                    {data.last_eval.strike_k.toFixed(2)}
+                  </div>
+                  <div>
+                    <span className="text-slate-400 dark:text-[#8B92A5]">UP 模型/賣一/EV：</span>
+                    {(data.last_eval.up_p_fair * 100).toFixed(1)}% /{' '}
+                    {data.last_eval.up_best_ask != null
+                      ? `$${data.last_eval.up_best_ask.toFixed(2)}`
+                      : '--'}{' '}
+                    /{' '}
+                    {data.last_eval.up_ev != null
+                      ? `${(data.last_eval.up_ev * 100).toFixed(2)}%`
+                      : '--'}
+                  </div>
+                  <div>
+                    <span className="text-slate-400 dark:text-[#8B92A5]">DN 模型/賣一/EV：</span>
+                    {(data.last_eval.dn_p_fair * 100).toFixed(1)}% /{' '}
+                    {data.last_eval.dn_best_ask != null
+                      ? `$${data.last_eval.dn_best_ask.toFixed(2)}`
+                      : '--'}{' '}
+                    /{' '}
+                    {data.last_eval.dn_ev != null
+                      ? `${(data.last_eval.dn_ev * 100).toFixed(2)}%`
+                      : '--'}
+                  </div>
+                </div>
               </div>
-              <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 tabular-nums text-slate-600 dark:text-[#CBD5E1] sm:grid-cols-4">
-                <div>
-                  <span className="text-slate-400 dark:text-[#8B92A5]">剩餘 / T_eff：</span>
-                  {data.last_eval.time_remaining_s.toFixed(0)}s / {data.last_eval.t_eff_s.toFixed(1)}s
-                </div>
-                <div>
-                  <span className="text-slate-400 dark:text-[#8B92A5]">基準 K：</span>$
-                  {data.last_eval.strike_k.toFixed(2)}
-                </div>
-                <div>
-                  <span className="text-slate-400 dark:text-[#8B92A5]">UP 模型/賣一/EV：</span>
-                  {(data.last_eval.up_p_fair * 100).toFixed(1)}% /{' '}
-                  {data.last_eval.up_best_ask != null
-                    ? `$${data.last_eval.up_best_ask.toFixed(2)}`
-                    : '--'}{' '}
-                  /{' '}
-                  {data.last_eval.up_ev != null
-                    ? `${(data.last_eval.up_ev * 100).toFixed(2)}%`
-                    : '--'}
-                </div>
-                <div>
-                  <span className="text-slate-400 dark:text-[#8B92A5]">DN 模型/賣一/EV：</span>
-                  {(data.last_eval.dn_p_fair * 100).toFixed(1)}% /{' '}
-                  {data.last_eval.dn_best_ask != null
-                    ? `$${data.last_eval.dn_best_ask.toFixed(2)}`
-                    : '--'}{' '}
-                  /{' '}
-                  {data.last_eval.dn_ev != null
-                    ? `${(data.last_eval.dn_ev * 100).toFixed(2)}%`
-                    : '--'}
-                </div>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* 4 Launch Gates (Plan C Main Ledger) */}
           {data.gates && data.gates.length > 0 && (
@@ -618,6 +740,8 @@ export function ShadowPaperPanel({
                                 className:
                                   'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-[#CBD5E1]',
                               };
+                              const fillMeta = getFillBadgeMeta(row.fill_status);
+                              const attrMeta = getAttributionMeta(row.attribution);
                               return (
                                 <tr key={row.trade_uid}>
                                   <td className="py-2 pr-3">
@@ -629,9 +753,9 @@ export function ShadowPaperPanel({
                                   </td>
                                   <td className="py-2 pr-3">
                                     <span
-                                      className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${getFillBadgeClass(row.fill_status)}`}
+                                      className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${fillMeta.className}`}
                                     >
-                                      {row.fill_status}
+                                      {fillMeta.label}
                                     </span>
                                   </td>
                                   <td className="py-2 pr-3 font-medium text-slate-900 dark:text-white">
@@ -659,8 +783,8 @@ export function ShadowPaperPanel({
                                       ? `${row.net_pnl >= 0 ? '+' : ''}$${row.net_pnl.toFixed(2)}`
                                       : '待結算'}
                                   </td>
-                                  <td className="py-2 pr-3 text-slate-500 dark:text-[#8B92A5]">
-                                    {row.attribution || '--'}
+                                  <td className={`whitespace-nowrap py-2 pr-3 text-[11.5px] ${attrMeta.className}`}>
+                                    {attrMeta.label}
                                   </td>
                                   <td className="max-w-[140px] truncate py-2 text-[11px] text-slate-400 dark:text-[#8B92A5]" title={row.trade_uid}>
                                     {row.trade_uid}
