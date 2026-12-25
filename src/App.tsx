@@ -92,6 +92,8 @@ export function App() {
   const [lastUpdatedTs, setLastUpdatedTs] = useState<number | null>(null);
   const requestIdRef = useRef(0);
   const lastEvalTsRef = useRef<number | null>(null);
+  const latestRemainingRef = useRef<number | null>(null);
+  const activeAbortRef = useRef<AbortController | null>(null);
 
   // Strictly real sampled history from /paper.json (no fabricated fallback numbers)
   const [windowRemaining, setWindowRemaining] = useState<number | null>(null);
@@ -130,7 +132,10 @@ export function App() {
     const cleaned = base.trim().replace(/\/+$/, '');
     if (!cleaned) {
       requestIdRef.current += 1;
+      activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
       lastEvalTsRef.current = null;
+      latestRemainingRef.current = null;
       setLiveData(null);
       setApiError(null);
       setApiLoading(false);
@@ -143,9 +148,19 @@ export function App() {
     }
 
     const reqId = ++requestIdRef.current;
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 6000);
     setApiLoading(true);
     try {
-      const res = await fetch(`${cleaned}/paper.json`, { cache: 'no-store' });
+      const res = await fetch(`${cleaned}/paper.json`, {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
@@ -157,8 +172,10 @@ export function App() {
       setLastUpdatedTs(Date.now());
 
       if (typeof json.active_window?.time_remaining_s === 'number') {
+        latestRemainingRef.current = json.active_window.time_remaining_s;
         setWindowRemaining(json.active_window.time_remaining_s);
       } else {
+        latestRemainingRef.current = null;
         setWindowRemaining(null);
       }
 
@@ -193,9 +210,20 @@ export function App() {
       }
     } catch (err) {
       if (reqId !== requestIdRef.current) return;
-      setLiveData(null);
-      setApiError(err instanceof Error ? err.message : '無法連線至影子後端');
+      if (timedOut) {
+        setLiveData(null);
+        setApiError('連線逾時（>6s）');
+      } else if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      } else {
+        setLiveData(null);
+        setApiError(err instanceof Error ? err.message : '無法連線至影子後端');
+      }
     } finally {
+      window.clearTimeout(timeoutId);
+      if (activeAbortRef.current === controller) {
+        activeAbortRef.current = null;
+      }
       if (reqId === requestIdRef.current) {
         setApiLoading(false);
       }
@@ -205,6 +233,7 @@ export function App() {
   const handleSaveApiBase = useCallback((url: string) => {
     const cleaned = url.trim().replace(/\/+$/, '');
     lastEvalTsRef.current = null;
+    latestRemainingRef.current = null;
     setUpSeries([]);
     setDownSeries([]);
     setTrendData([]);
@@ -217,24 +246,75 @@ export function App() {
     }
   }, []);
 
-  // Poll shadow backend /paper.json when configured and liveSync enabled
+  // Adaptive non-overlapping polling for /paper.json (1s in Late-Window 16–95s, 2.5s outside),
+  // paused while tab is hidden and immediately refreshed on return to visible.
   useEffect(() => {
     if (!apiBase || !liveSync) {
       requestIdRef.current += 1;
+      activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
       setApiLoading(false);
       if (!apiBase) {
+        latestRemainingRef.current = null;
         setLiveData(null);
         setApiError(null);
         setWindowRemaining(null);
       }
       return;
     }
-    fetchPaperSnapshot(apiBase);
-    const id = window.setInterval(() => {
-      fetchPaperSnapshot(apiBase);
-    }, 3000);
+
+    let cancelled = false;
+    let timerId: number | null = null;
+
+    const getPollDelayMs = () => {
+      const rem = latestRemainingRef.current;
+      return rem != null && rem >= 16 && rem <= 95 ? 1000 : 2500;
+    };
+
+    const scheduleNext = () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      if (timerId != null) {
+        window.clearTimeout(timerId);
+      }
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        void runCycle();
+      }, getPollDelayMs());
+    };
+
+    const runCycle = async () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      await fetchPaperSnapshot(apiBase);
+      scheduleNext();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        if (timerId != null) {
+          window.clearTimeout(timerId);
+          timerId = null;
+        }
+      } else if (!cancelled) {
+        if (timerId != null) {
+          window.clearTimeout(timerId);
+          timerId = null;
+        }
+        void runCycle();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    void runCycle();
+
     return () => {
-      window.clearInterval(id);
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (timerId != null) {
+        window.clearTimeout(timerId);
+      }
+      requestIdRef.current += 1;
+      activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
     };
   }, [apiBase, liveSync, fetchPaperSnapshot]);
 
@@ -242,7 +322,11 @@ export function App() {
   useEffect(() => {
     if (!liveSync || liveData?.active_window?.time_remaining_s === undefined) return;
     const timer = window.setInterval(() => {
-      setWindowRemaining((prev) => (prev != null ? Math.max(0, prev - 1) : null));
+      setWindowRemaining((prev) => {
+        const next = prev != null ? Math.max(0, prev - 1) : null;
+        latestRemainingRef.current = next;
+        return next;
+      });
     }, 1000);
     return () => window.clearInterval(timer);
   }, [liveSync, liveData?.active_window?.time_remaining_s]);
@@ -961,7 +1045,11 @@ export function App() {
                         SHADOW_READ_ONLY
                       </div>
                       <div className="tabular-nums text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
-                        自動同步 /paper.json
+                        {!liveSync
+                          ? '已暫停同步 /paper.json'
+                          : windowRemaining != null && windowRemaining >= 16 && windowRemaining <= 95
+                            ? '尾盤 1.0s 同步 /paper.json'
+                            : '平時 2.5s 同步 /paper.json'}
                       </div>
                     </div>
                     <ToggleSwitch
@@ -1036,15 +1124,29 @@ export function App() {
                   onClick={() => setActiveTab('connections')}
                   className="bento-card flex cursor-pointer flex-col justify-between gap-3 p-5 text-left"
                 >
-                  <div className="flex w-full items-center justify-between">
+                  <div className="flex w-full items-center justify-between gap-2">
                     <span className="flex items-center gap-1.5 text-[13px] font-medium text-slate-500 dark:text-[#8B92A5]">
                       <Activity className="h-3.5 w-3.5" strokeWidth={1.9} />
                       行情源延遲
                     </span>
-                    <ChevronRight
-                      className="h-4 w-4 text-slate-400 dark:text-[#8B92A5]"
-                      strokeWidth={1.8}
-                    />
+                    <div className="flex items-center gap-1.5">
+                      {typeof liveData?.eval_latency_us === 'number' &&
+                        liveData.eval_latency_us > 0 && (
+                          <span
+                            title="後端單次策略評估耗時"
+                            className="rounded-md bg-emerald-500/10 px-1.5 py-0.5 tabular-nums text-[10.5px] font-medium text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400"
+                          >
+                            評估{' '}
+                            {liveData.eval_latency_us >= 1000
+                              ? `${(liveData.eval_latency_us / 1000).toFixed(2)} ms`
+                              : `${liveData.eval_latency_us} µs`}
+                          </span>
+                        )}
+                      <ChevronRight
+                        className="h-4 w-4 text-slate-400 dark:text-[#8B92A5]"
+                        strokeWidth={1.8}
+                      />
+                    </div>
                   </div>
 
                   <div className="flex w-full flex-col gap-2">

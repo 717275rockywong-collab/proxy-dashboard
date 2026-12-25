@@ -96,6 +96,7 @@ export interface PaperPayload {
   strategy_version?: string;
   ledger_epoch?: string;
   uptime_secs?: number;
+  eval_latency_us?: number;
   initial_bankroll?: number;
   calibration_version?: string;
   spot_mid?: number;
