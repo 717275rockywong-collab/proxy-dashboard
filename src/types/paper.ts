@@ -1,4 +1,4 @@
-export type LedgerType = 'plan_c' | 'plan_b' | 'probe';
+export type LedgerType = 'plan_c' | 'plan_b' | 'probe' | 'maker';
 
 export type BucketState = 'ALLOW' | 'THROTTLE' | 'SOFT_BAN';
 
@@ -71,6 +71,8 @@ export interface EvalTelemetry {
   spot_usd: number;
   basis_bn_cb: number;
   strike_k: number;
+  official_strike_locked?: boolean;
+  chainlink_basis_offset?: number | null;
   mu_twap: number;
   t_eff_s: number;
   sigma_eff: number;
@@ -87,6 +89,7 @@ export interface EvalTelemetry {
 export interface WindowSummary {
   window_id?: string;
   strike_k?: number | null;
+  official_strike_locked?: boolean;
   time_remaining_s?: number;
   up_best_ask?: number | null;
   down_best_ask?: number | null;
@@ -130,7 +133,9 @@ export interface PaperPayload {
   plan_c?: LedgerMetrics;
   plan_b?: LedgerMetrics;
   probe?: LedgerMetrics;
+  maker?: LedgerMetrics;
   buckets?: BucketSnapshot[];
   recent_trades?: RecentTradeRow[];
+  recent_maker_trades?: RecentTradeRow[];
   recent_events?: SystemEventRow[];
 }

@@ -395,6 +395,7 @@ export function App() {
       : null;
   const backendVersion = liveData?.strategy_version ?? null;
   const backendEpoch = liveData?.ledger_epoch ?? null;
+  const isBackendV7 = Boolean(backendVersion?.includes('v7'));
   const isBackendV6 = Boolean(backendVersion?.includes('v6'));
   const isBackendV5 = Boolean(backendVersion?.includes('v5'));
   const evalReason = liveData?.last_eval?.status_reason ?? '';
@@ -404,9 +405,13 @@ export function App() {
       ? { label: '2s 急跌防接飛刀', detail: evalReason, tone: 'rose' as const }
       : evalReason.includes('DIVERGENCE')
         ? { label: '模型盤口背離跳過', detail: evalReason, tone: 'amber' as const }
-        : evalReason.startsWith('STRIKE_K_UNVERIFIED')
-          ? { label: '基準價未驗證跳過', detail: evalReason, tone: 'amber' as const }
-          : null;
+        : evalReason.startsWith('WAITING_OFFICIAL_PRICE_TO_BEAT')
+          ? { label: '待鎖定官方 Chainlink K', detail: evalReason, tone: 'amber' as const }
+          : evalReason.includes('HIGH_PX_')
+            ? { label: '高價負偏態待 ≤65s', detail: evalReason, tone: 'amber' as const }
+            : evalReason.startsWith('STRIKE_K_UNVERIFIED')
+              ? { label: '基準價未驗證跳過', detail: evalReason, tone: 'amber' as const }
+              : null;
 
   const spotPrice =
     typeof liveData?.spot_mid === 'number' && liveData.spot_mid > 0
@@ -418,6 +423,9 @@ export function App() {
       : typeof liveData?.last_eval?.strike_k === 'number' && liveData.last_eval.strike_k > 0
         ? liveData.last_eval.strike_k
         : null;
+  const officialStrikeLocked = Boolean(
+    liveData?.active_window?.official_strike_locked ?? liveData?.last_eval?.official_strike_locked
+  );
   const evalMatchesWindow =
     !liveData?.active_window?.window_id ||
     !liveData?.last_eval?.window_id ||
@@ -455,8 +463,8 @@ export function App() {
   const gateProgressPct =
     settledTrades != null ? Math.min(100, Math.round((settledTrades / 50) * 100)) : 0;
 
-  // Match v5 MAX_EXPOSURE_PCT = 2% (favorites >= $0.70; mid-band < $0.70 is 1%)
-  const exposurePct = 0.02;
+  // Match v7 Risk-Parity core MAX_EXPOSURE_PCT = 1.5% (value <$0.70: 1.25%, high >=$0.80: 1.0%)
+  const exposurePct = 0.015;
   const exposureUsd =
     bankroll != null ? Number((bankroll * exposurePct).toFixed(2)) : null;
   const availableUsd =
@@ -714,30 +722,32 @@ export function App() {
                             className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
                               !backendVersion
                                 ? 'border-slate-900/[0.06] bg-slate-900/[0.04] text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]'
-                                : isBackendV6
+                                : isBackendV7
                                   ? 'border-[#10B981]/25 bg-[#10B981]/[0.12] text-[#059669] dark:text-[#34D399]'
                                   : 'border-amber-500/25 bg-amber-500/[0.12] text-amber-700 dark:text-amber-300'
                             }`}
                             title={
                               backendVersion
                                 ? `${backendVersion}${backendEpoch ? ` (${backendEpoch})` : ''}`
-                                : '尚未連線後端（顯示 v6 基準）'
+                                : '尚未連線後端（顯示 v7 第一性原理基準）'
                             }
                           >
                             {!backendVersion
-                              ? 'v6 基準'
-                              : isBackendV6
-                                ? 'v6 防接飛刀'
-                                : isBackendV5
-                                  ? 'v5（待升 v6）'
-                                  : '舊版後端'}
+                              ? 'v7 基準'
+                              : isBackendV7
+                                ? 'v7 第一性原理'
+                                : isBackendV6
+                                  ? 'v6（待升 v7）'
+                                  : isBackendV5
+                                    ? 'v5（待升 v7）'
+                                    : '舊版後端'}
                           </span>
                           <span className="rounded-md border border-slate-900/[0.06] bg-slate-900/[0.04] px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]">
                             唯讀影子
                           </span>
                         </div>
                         <p className="mt-1 text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                          單一影子引擎：方案 C 為主帳本，6 個狀態桶屬其內部分類。
+                          單一影子引擎：方案 C 為主帳本，6 個狀態桶屬其內部分類，並平行對照 Post-Only Maker。
                         </p>
                       </div>
                     </div>
@@ -761,8 +771,19 @@ export function App() {
                         </span>
                       </div>
                       <div className="flex flex-col gap-0.5">
-                        <span className="text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
-                          開盤基準價 K
+                        <span className="flex items-center gap-1.5 text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
+                          <span>開盤基準價 K</span>
+                          {strikeK != null && (
+                            <span
+                              className={`rounded px-1 py-0 text-[10px] font-semibold ${
+                                officialStrikeLocked
+                                  ? 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]'
+                                  : 'bg-amber-500/[0.14] text-amber-700 dark:text-amber-300'
+                              }`}
+                            >
+                              {officialStrikeLocked ? '✓ 官方' : '代理'}
+                            </span>
+                          )}
                         </span>
                         <span className="tabular-nums text-[14px] font-semibold text-slate-900 dark:text-white">
                           {strikeK != null
@@ -932,19 +953,23 @@ export function App() {
                     <span className="inline-flex items-center rounded-full border border-slate-900/[0.08] bg-slate-900/[0.04] px-3 py-1 text-[12px] font-medium text-slate-600 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-[#CBD5E1]">
                       方案 B · 對照帳本（無軟封禁）
                     </span>
+                    <span className="inline-flex items-center rounded-full border border-[#14B8A6]/25 bg-[#14B8A6]/[0.1] px-3 py-1 text-[12px] font-medium text-[#0D9488] dark:text-[#2DD4BF]">
+                      Maker · Post-Only 掛單對照
+                    </span>
                     <span className="inline-flex items-center rounded-full border border-amber-500/20 bg-amber-500/[0.1] px-3 py-1 text-[12px] font-medium text-amber-700 dark:text-amber-300">
                       純探針 · 僅訊號被攔截時記錄
                     </span>
                   </div>
 
                   <p className="text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
-                    三個帳本來自同一套後端引擎；方案 B 同純探針只作對照紀錄，唔會切換正在運行嘅策略。
+                    四個帳本來自同一套第一性原理影子引擎；方案 B、Maker 同純探針只作平行對照，唔會切換正在運行嘅策略。
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10.5px] text-slate-500 dark:text-[#8B92A5]">
-                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">BN 70/30 現貨</span>
-                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">防接飛刀 3¢/15%</span>
-                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">市場先驗 α=0.55</span>
-                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">價格帶 $0.55–$0.94</span>
+                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">官方 Chainlink K</span>
+                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">HAR-RV 10m/60m/4h</span>
+                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">IQR Student-t</span>
+                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">等風險 1.5%/1.25%/1.0%</span>
+                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">ROI ≥ 4.5%</span>
                   </div>
                 </div>
 
@@ -1235,7 +1260,7 @@ export function App() {
                   </div>
                 </button>
 
-                {/* Shadow Bankroll & Kelly Exposure Card (Fixed 2% v5 Cap) */}
+                {/* Shadow Bankroll & Kelly Exposure Card (v7 Risk-Parity 1.5% Core Cap) */}
                 <button
                   type="button"
                   onClick={() => setActiveTab('connections')}
@@ -1269,11 +1294,11 @@ export function App() {
                     <div className="flex h-[6px] w-full overflow-hidden rounded-full bg-slate-900/[0.08] dark:bg-white/[0.08]">
                       <div
                         className="h-full bg-[#3B82F6] transition-all duration-300"
-                        style={{ width: bankroll != null ? '98%' : '0%' }}
+                        style={{ width: bankroll != null ? '98.5%' : '0%' }}
                       />
                       <div
                         className="h-full bg-[#94A3B8] transition-all duration-300 dark:bg-[#64748B]"
-                        style={{ width: bankroll != null ? '2%' : '0%' }}
+                        style={{ width: bankroll != null ? '1.5%' : '0%' }}
                       />
                     </div>
 
@@ -1284,7 +1309,7 @@ export function App() {
                       </span>
                       <span className="inline-flex items-center gap-1.5 tabular-nums">
                         <span className="h-2 w-2 rounded-full bg-[#94A3B8] dark:bg-[#64748B]" />
-                        上限 2% {exposureUsd != null ? `$${exposureUsd.toFixed(2)}` : '--'}
+                        上限 1.5% {exposureUsd != null ? `$${exposureUsd.toFixed(2)}` : '--'}
                       </span>
                     </div>
                   </div>
@@ -1383,7 +1408,7 @@ export function App() {
                   <div className="flex flex-wrap items-center justify-between gap-3 px-6">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-[15px] font-semibold text-slate-900 dark:text-white">
-                        BTC 5m 模型勝率趨勢（方差對齊 Student-t · TWAP60）
+                        BTC 5m 模型勝率趨勢（IQR 對齊 Student-t · HAR-RV · TWAP60）
                       </h2>
                       <span className="rounded-full bg-slate-900/[0.05] px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:bg-white/[0.06] dark:text-[#8B92A5]">
                         {trendData.length} 個真實採樣
@@ -1669,57 +1694,57 @@ export function App() {
             <div className="flex flex-col gap-4">
               <div className="bento-card flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 text-[13px] text-slate-500 dark:text-[#8B92A5]">
                 <span>
-                  以下參數對應 <strong className="font-semibold text-slate-900 dark:text-white">方案 C（主帳本 · v6 防接飛刀基準）</strong>；方案 B 僅為無軟封禁／熔斷嘅對照帳本。
+                  以下參數對應 <strong className="font-semibold text-slate-900 dark:text-white">方案 C（主帳本 · v7 第一性原理）</strong>；方案 B 為無軟封禁對照、Maker 為 Post-Only 掛單對照。
                 </span>
                 <span
                   className={`rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold ${
                     !backendVersion
                       ? 'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-[#CBD5E1]'
-                      : isBackendV6
+                      : isBackendV7
                         ? 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]'
                         : 'bg-amber-500/[0.15] text-amber-700 dark:text-amber-300'
                   }`}
                 >
                   {!backendVersion
-                    ? '未連線（顯示 v6 預設）'
-                    : isBackendV6
+                    ? '未連線（顯示 v7 預設）'
+                    : isBackendV7
                       ? `已同步：${backendVersion}${backendEpoch ? ` · ${backendEpoch}` : ''}`
-                      : `目前後端為 ${backendVersion}（部署後生效 v6）`}
+                      : `目前後端為 ${backendVersion}（部署後生效 v7）`}
                 </span>
               </div>
 
               {[
                 {
-                  title: '定價、現貨與波動率模型（v6）',
+                  title: '定價、官方預言機與 HAR-RV 波動率模型（v7）',
                   items: [
-                    ['現貨合成權重', '70% 去基差 Binance + 30% Coinbase（CB 滯後自動升至 90–100%）'],
-                    ['Student-t 肥尾修正', 'ν = 5.0 · 方差對齊 √(ν/(ν-2))'],
-                    ['TWAP60 區間統一', '統一 60 整數秒 [end-59, end]'],
-                    ['預言機誤差下限', 'max($4.5, 2.0 bps) + 即時基差漂移'],
-                    ['開盤基準價 K 保護', 'REQUIRE_EXACT_STRIKE = true（禁 fallback）'],
-                    ['不對稱波動 / 驟升保護', 'max(30/70, λ_fast=0.82) · VOL_SHOCK > 2.2× 暫停'],
+                    ['官方 Chainlink 開盤價 K', '輪詢 Gamma eventMetadata.priceToBeat（未鎖定 Fail-Closed）'],
+                    ['Chainlink 實時基差校準', 'local_twap60(open_ts) − priceToBeat 自動對齊實時現貨'],
+                    ['Student-t 肥尾修正', 'ν = 5.0 · IQR 75 分位匹配（零尖峰高估，>75% 嚴格保守）'],
+                    ['HAR-RV 多尺度波動率', '35% 10m + 45% 60m + 20% 4h（含 fast 5s 突波下限）'],
+                    ['預言機殘餘漂移下限', '鎖定官方 K 後 1.0 bps（未鎖定 fallback 2.0 bps）'],
+                    ['現貨合成與波動驟升保護', '70/30 去基差 BN/CB · VOL_SHOCK > 2.2× 暫停開倉'],
                   ],
                 },
                 {
-                  title: '進場過濾、市場先驗與防接飛刀',
+                  title: '進場過濾、ROI 門檻與等風險定倉（Risk-Parity）',
                   items: [
-                    ['Late-Window 進場時間', 'T ∈ [16s, 90s]（≤15s 禁開倉）'],
-                    ['目標賣一價區間', '$0.55 – $0.94（訊號與成交雙重鎖定）'],
-                    ['2s 盤口急跌過濾', 'MAX_ASK_DROP_2S = 4¢（暴跌中禁開倉）'],
-                    ['模型—盤口背離上限', '|p_cal - mid| > 15% Fail-Closed 跳過'],
-                    ['市場先驗收縮 α', '0.55 × 模型 + 0.45 × 盤口中價（spread ≤ 0.12）'],
-                    ['分價位邊際 / 分層凱利', '<$0.65: 4.5% / ≥$0.65: 3.0% · 0.15×f*（1% / 2%）'],
+                    ['Late-Window 與高價時間保護', 'T ∈ [16s, 90s]（≤15s 禁倉；≥$0.82 須 T ≤ 65s）'],
+                    ['目標價格區間', '$0.55 – $0.94（訊號與延遲成交雙重鎖定）'],
+                    ['2s 急跌與背離防接飛刀', 'MAX_ASK_DROP_2S = 4¢ · |p_cal − mid| > 15% 跳過'],
+                    ['市場先驗收縮 α', '0.62 × 模型 + 0.38 × 盤口中價（spread ≤ 0.12）'],
+                    ['邊際與 ROI 門檻', 'EV / best_ask ≥ 4.5%（且 <$0.65 ≥ 4.5%、≥$0.65 ≥ 3.0%）'],
+                    ['等風險曝險上限', '0.15×f* · 核心 1.50% / 價值 1.25% / ≥$0.80 壓至 1.00%'],
                   ],
                 },
                 {
-                  title: '撮合、歸因、護欄與帳本紀元',
+                  title: '雙軌撮合（Taker + Maker）、護欄與帳本紀元',
                   items: [
-                    ['Polymarket 盤口源', 'CLOB 唯讀 WebSocket + 單邊保護 REST Fallback'],
-                    ['防接飛刀延遲撮合', '150–250ms 後禁跌穿 $0.55 或暴跌 > 3¢ / 現貨急反轉'],
-                    ['歸因基準修正', 'Markout 兼顧訊號至成交飛行期跌幅（防漏判毒流）'],
+                    ['Taker 延遲防接飛刀撮合', '150–250ms 後禁跌穿 $0.55、暴跌 > 3¢ 或現貨急反轉'],
+                    ['Post-Only Maker 影子對照', '0% 手續費＋20% 返佣 · 150–250ms 掛／撤單延遲 · 跌穿先成交'],
+                    ['歸因基準修正', '3s / 10s Markout 兼顧飛行期跌幅，防止漏判毒流'],
                     ['Bandit 獎懲與贏單保護', '逆向 -0.20 / 潔淨勝單 +0.10 · WIN_WITH_ADVERSE 不扣分'],
                     ['Hard Watchdog（持久化）', '當日峰值回撤 ≥ 3.5% 或連虧 ≥ 4 輪（跨重啟保留）'],
-                    ['帳本重置紀元', backendEpoch ? `LEDGER_EPOCH = ${backendEpoch}` : 'LEDGER_EPOCH = v6-20261225（自動封存 v5 庫）'],
+                    ['帳本重置紀元', backendEpoch ? `LEDGER_EPOCH = ${backendEpoch}` : 'LEDGER_EPOCH = v7-20261226（自動封存 v6 庫）'],
                   ],
                 },
               ].map((group) => (
@@ -1751,7 +1776,7 @@ export function App() {
                     <div className="bento-card flex flex-col gap-3 p-6">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <h2 className="text-[16px] font-semibold text-slate-900 dark:text-white">
-                          Python 離線 Walk-Forward 校準指令（v6）
+                          Python 離線 Walk-Forward 校準指令（v7）
                         </h2>
                         <button
                           type="button"

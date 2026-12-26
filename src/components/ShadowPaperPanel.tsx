@@ -40,6 +40,7 @@ const LEDGER_ORDER: Record<string, number> = {
   plan_c: 0,
   plan_b: 1,
   probe: 2,
+  maker: 3,
 };
 
 const LEDGER_META: Record<string, { label: string; className: string }> = {
@@ -57,6 +58,11 @@ const LEDGER_META: Record<string, { label: string; className: string }> = {
     label: '純探針 · 攔截追蹤',
     className:
       'bg-amber-500/[0.14] text-amber-700 ring-1 ring-amber-500/25 dark:bg-amber-500/[0.14] dark:text-amber-300 dark:ring-amber-500/25',
+  },
+  maker: {
+    label: 'Maker · Post-Only 掛單',
+    className:
+      'bg-[#14B8A6]/[0.14] text-[#0D9488] ring-1 ring-[#14B8A6]/25 dark:bg-[#14B8A6]/[0.16] dark:text-[#2DD4BF] dark:ring-[#14B8A6]/30',
   },
 };
 
@@ -119,6 +125,7 @@ function getGroupRelationLabel(group: TradeSignalGroup): string {
     if (group.rows[0].ledger_type === 'plan_c') return '方案 C 主帳本';
     if (group.rows[0].ledger_type === 'plan_b') return '方案 B 對照帳本';
     if (group.rows[0].ledger_type === 'probe') return '純探針紀錄';
+    if (group.rows[0].ledger_type === 'maker') return 'Maker Post-Only 對照';
   }
   return `同一筆模擬 · ${group.rows.length} 筆紀錄`;
 }
@@ -156,7 +163,7 @@ function getFillBadgeMeta(status: string): { label: string; className: string } 
   }
   if (status.includes('MISSED') || status.includes('SKIP')) {
     return {
-      label: `${status} · 滑點/EV未過`,
+      label: `${status} · 滑點/未成交`,
       className: 'bg-amber-500/[0.15] text-amber-700 dark:text-amber-300',
     };
   }
@@ -216,6 +223,20 @@ function getEvalStatusMeta(reason: string): { hint: string; className: string } 
         'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300',
     };
   }
+  if (reason.startsWith('WAITING_OFFICIAL_PRICE_TO_BEAT')) {
+    return {
+      hint: '等待 Gamma 官方 Chainlink 開盤價，Fail-Closed 暫不入場',
+      className:
+        'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300',
+    };
+  }
+  if (reason.includes('HIGH_PX_')) {
+    return {
+      hint: '≥$0.82 高負偏態合約需等剩餘 ≤65s 先准進場',
+      className:
+        'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300',
+    };
+  }
   if (reason.startsWith('STRIKE_K_UNVERIFIED')) {
     return {
       hint: '開盤基準價屬 Fallback，Fail-Closed 跳過',
@@ -232,14 +253,14 @@ function getEvalStatusMeta(reason: string): { hint: string; className: string } 
   }
   if (reason.startsWith('SIGNAL_')) {
     return {
-      hint: '通過邊際門檻，觸發候選訊號',
+      hint: '通過邊際與 ROI 門檻，觸發候選訊號',
       className:
         'bg-[#10B981]/[0.14] text-[#059669] ring-1 ring-[#10B981]/25 dark:text-[#34D399]',
     };
   }
   if (reason.includes('BELOW_EDGE')) {
     return {
-      hint: '淨 EV 未過分價位安全邊際',
+      hint: '淨 EV 未過分價位邊際或 ROI ≥ 4.5% 門檻',
       className:
         'bg-[#3B82F6]/[0.12] text-[#2563EB] dark:text-[#60A5FA]',
     };
@@ -358,22 +379,27 @@ export function ShadowPaperPanel({
           <span className="rounded-full border border-slate-900/[0.08] bg-slate-900/[0.04] px-2.5 py-0.5 text-[11.5px] text-slate-600 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-[#CBD5E1]">
             方案 B：對照帳本
           </span>
+          <span className="rounded-full border border-[#14B8A6]/25 bg-[#14B8A6]/[0.1] px-2.5 py-0.5 text-[11.5px] font-medium text-[#0D9488] dark:text-[#2DD4BF]">
+            Maker：Post-Only 掛單對照（0%費＋20%返佣）
+          </span>
           <span className="rounded-full border border-amber-500/20 bg-amber-500/[0.1] px-2.5 py-0.5 text-[11.5px] text-amber-700 dark:text-amber-300">
             純探針：僅訊號被攔截時記錄
           </span>
           {data?.strategy_version && (
             <span
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                data.strategy_version.includes('v6')
+                data.strategy_version.includes('v7')
                   ? 'bg-[#10B981]/[0.14] text-[#059669] ring-1 ring-[#10B981]/25 dark:text-[#34D399]'
                   : 'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300'
               }`}
             >
-              {data.strategy_version.includes('v6')
-                ? `後端已升至 v6${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
-                : data.strategy_version.includes('v5')
-                  ? '後端運行 v5（待升 v6）'
-                  : `後端舊版 (${data.strategy_version})`}
+              {data.strategy_version.includes('v7')
+                ? `後端已升至 v7 第一性原理${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                : data.strategy_version.includes('v6')
+                  ? '後端運行 v6（待升 v7）'
+                  : data.strategy_version.includes('v5')
+                    ? '後端運行 v5（待升 v7）'
+                    : `後端舊版 (${data.strategy_version})`}
             </span>
           )}
         </div>
@@ -435,7 +461,7 @@ export function ShadowPaperPanel({
               <div className="tabular-nums mt-0.5 text-[11px] text-slate-500 dark:text-[#8B92A5]">
                 價差 ${(data.spot_spread ?? 0).toFixed(2)}
                 {typeof data.basis_bn_cb === 'number'
-                  ? ` · 基差 ${data.basis_bn_cb >= 0 ? '+' : ''}${data.basis_bn_cb.toFixed(1)}`
+                  ? ` · BN-CB ${data.basis_bn_cb >= 0 ? '+' : ''}${data.basis_bn_cb.toFixed(1)}`
                   : ''}
               </div>
             </div>
@@ -493,7 +519,7 @@ export function ShadowPaperPanel({
                   : data.calibration_version || '--'}
               </div>
               <div className="tabular-nums mt-1 text-[11px] text-slate-500 dark:text-[#8B92A5]">
-                σ {((data.sigma_ewma ?? 0) * 100).toFixed(4)}% · 分位{' '}
+                HAR-σ {((data.sigma_ewma ?? 0) * 100).toFixed(4)}% · 分位{' '}
                 {((data.vol_quantile ?? 0) * 100).toFixed(0)}%
               </div>
             </div>
@@ -502,12 +528,25 @@ export function ShadowPaperPanel({
           {/* Live TWAP60 Evaluation Telemetry */}
           {data.last_eval && (() => {
             const evMeta = getEvalStatusMeta(data.last_eval.status_reason);
+            const officialLocked = Boolean(
+              data.last_eval.official_strike_locked ?? data.active_window?.official_strike_locked
+            );
+            const clOffset = data.last_eval.chainlink_basis_offset;
             return (
               <div className="bento-card flex flex-col gap-2.5 p-4 text-[12.5px]">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-slate-900 dark:text-white">
                       即時評估診斷（方案 C）· {data.last_eval.window_id}
+                    </span>
+                    <span
+                      className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${
+                        officialLocked
+                          ? 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]'
+                          : 'bg-amber-500/[0.15] text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {officialLocked ? '✓ 官方 Chainlink K' : '待鎖定官方 K'}
                     </span>
                     {typeof data.eval_latency_us === 'number' && data.eval_latency_us > 0 && (
                       <span className="rounded-md bg-emerald-500/10 px-1.5 py-0.5 tabular-nums text-[11px] font-medium text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400">
@@ -539,6 +578,11 @@ export function ShadowPaperPanel({
                   <div>
                     <span className="text-slate-400 dark:text-[#8B92A5]">基準 K：</span>$
                     {data.last_eval.strike_k.toFixed(2)}
+                    {typeof clOffset === 'number' && (
+                      <span className="ml-1 text-[11px] text-[#059669] dark:text-[#34D399]">
+                        (CL {clOffset >= 0 ? '+' : ''}${clOffset.toFixed(2)})
+                      </span>
+                    )}
                   </div>
                   <div>
                     <span className="text-slate-400 dark:text-[#8B92A5]">UP 模型/賣一/EV：</span>
@@ -601,10 +645,11 @@ export function ShadowPaperPanel({
             </div>
           )}
 
-          {/* Plan C vs Plan B Reference Ledger Table */}
+          {/* Plan C vs Plan B vs Post-Only Maker Reference Ledger Table */}
           {data.plan_c && data.plan_b && (() => {
             const c = data.plan_c;
             const b = data.plan_b;
+            const m = data.maker ?? null;
             const fmtPnl = (v: number) => `${v >= 0 ? '+' : ''}$${v.toFixed(2)}`;
             const pnlCls = (v: number) =>
               v > 0
@@ -616,24 +661,36 @@ export function ShadowPaperPanel({
               label: string;
               valC: string;
               valB: string;
+              valM: string;
               clsC?: string;
               clsB?: string;
+              clsM?: string;
             }> = [
-              { label: '總成交筆數', valC: `${c.filled_trades}`, valB: `${b.filled_trades}` },
               {
-                label: '跳過率 (Skip Rate)',
+                label: '總成交筆數',
+                valC: `${c.filled_trades}`,
+                valB: `${b.filled_trades}`,
+                valM: m ? `${m.filled_trades}` : '--',
+              },
+              {
+                label: '跳過 / 未成交率',
                 valC: `${c.skip_rate_pct.toFixed(1)}%`,
                 valB: `${b.skip_rate_pct.toFixed(1)}%`,
+                valM: m ? `${m.skip_rate_pct.toFixed(1)}%` : '--',
               },
               {
                 label: '實際 / 預測勝率',
                 valC: `${c.actual_win_rate_pct.toFixed(1)}% / ${c.avg_pred_prob_pct.toFixed(1)}%`,
                 valB: `${b.actual_win_rate_pct.toFixed(1)}% / ${b.avg_pred_prob_pct.toFixed(1)}%`,
+                valM: m
+                  ? `${m.actual_win_rate_pct.toFixed(1)}% / ${m.avg_pred_prob_pct.toFixed(1)}%`
+                  : '--',
               },
               {
                 label: '平均校準偏差',
                 valC: `${c.calibration_error_pct.toFixed(2)}%`,
                 valB: `${b.calibration_error_pct.toFixed(2)}%`,
+                valM: m ? `${m.calibration_error_pct.toFixed(2)}%` : '--',
               },
               ...(typeof c.binned_ece_pct === 'number'
                 ? [
@@ -641,6 +698,7 @@ export function ShadowPaperPanel({
                       label: '分箱 ECE (10-bin)',
                       valC: `${c.binned_ece_pct.toFixed(2)}%`,
                       valB: `${(b.binned_ece_pct ?? 0).toFixed(2)}%`,
+                      valM: m ? `${(m.binned_ece_pct ?? 0).toFixed(2)}%` : '--',
                     },
                   ]
                 : []),
@@ -648,23 +706,28 @@ export function ShadowPaperPanel({
                 label: '逆向選擇中招率',
                 valC: `${c.adverse_selection_rate_pct.toFixed(1)}%`,
                 valB: `${b.adverse_selection_rate_pct.toFixed(1)}%`,
+                valM: m ? `${m.adverse_selection_rate_pct.toFixed(1)}%` : '--',
               },
               {
                 label: '軟封禁 / 熔斷攔截',
                 valC: `${c.blocked_by_bandit}`,
                 valB: `${b.blocked_by_bandit}`,
+                valM: m ? `${m.blocked_by_bandit}` : '--',
               },
               {
                 label: '累計淨利 (USD)',
                 valC: fmtPnl(c.net_pnl),
                 valB: fmtPnl(b.net_pnl),
+                valM: m ? fmtPnl(m.net_pnl) : '--',
                 clsC: `font-semibold ${pnlCls(c.net_pnl)}`,
                 clsB: `font-medium ${pnlCls(b.net_pnl)}`,
+                clsM: m ? `font-semibold ${pnlCls(m.net_pnl)}` : undefined,
               },
               {
                 label: '最大回撤 (USD)',
                 valC: `$${c.max_drawdown_usd.toFixed(2)}`,
                 valB: `$${b.max_drawdown_usd.toFixed(2)}`,
+                valM: m ? `$${m.max_drawdown_usd.toFixed(2)}` : '--',
               },
             ];
             return (
@@ -672,12 +735,12 @@ export function ShadowPaperPanel({
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-[15px] font-semibold text-slate-900 dark:text-white">
-                      方案 C（主帳本 · 運行中）vs 方案 B（對照帳本）
+                      方案 C（主帳本）vs 方案 B（Taker 對照）vs Maker（Post-Only 掛單對照）
                     </h2>
                     <p className="mt-0.5 text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                      兩者共用同一套影子引擎同即時訊號，方案 B 僅作「無軟封禁／熔斷」對照。
+                      三個帳本共用同一套第一性原理引擎：方案 B 作無軟封禁／熔斷對照；Maker 模擬 0% 費＋20% 返佣、嚴格跌穿掛單價先成交（含 150–250ms 掛／撤單延遲）。
                       {data.probe
-                        ? ` 純探針目前紀錄 ${data.probe.total_signals} 筆（成交 ${data.probe.filled_trades}，僅訊號被攔截時寫入）。`
+                        ? ` 純探針目前紀錄 ${data.probe.total_signals} 筆（成交 ${data.probe.filled_trades}）。`
                         : ''}
                     </p>
                   </div>
@@ -686,14 +749,17 @@ export function ShadowPaperPanel({
                 {/* Mobile Compact Rows */}
                 <div className="flex flex-col gap-2 md:hidden">
                   {rows.map((r) => (
-                    <div key={r.label} className="bento-subcard flex items-center justify-between gap-2 px-3.5 py-2.5 text-[12.5px]">
+                    <div key={r.label} className="bento-subcard flex flex-col gap-1 px-3.5 py-2.5 text-[12px]">
                       <span className="text-slate-500 dark:text-[#8B92A5]">{r.label}</span>
-                      <div className="flex items-center gap-3 tabular-nums">
+                      <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
                         <span className={r.clsC || 'font-semibold text-[#2563EB] dark:text-[#60A5FA]'}>
                           C: {r.valC}
                         </span>
                         <span className={r.clsB || 'text-slate-600 dark:text-[#CBD5E1]'}>
                           B: {r.valB}
+                        </span>
+                        <span className={r.clsM || 'font-medium text-[#0D9488] dark:text-[#2DD4BF]'}>
+                          M: {r.valM}
                         </span>
                       </div>
                     </div>
@@ -702,14 +768,17 @@ export function ShadowPaperPanel({
 
                 {/* Desktop Table */}
                 <div className="hidden overflow-x-auto md:block">
-                  <table className="w-full min-w-[480px] text-left text-[13px]">
+                  <table className="w-full min-w-[580px] text-left text-[13px]">
                     <thead>
                       <tr className="border-b border-slate-900/[0.08] text-slate-500 dark:border-white/[0.06] dark:text-[#8B92A5]">
                         <th className="py-2.5 font-medium">指標</th>
                         <th className="py-2.5 font-semibold text-[#2563EB] dark:text-[#60A5FA]">
-                          方案 C（主帳本 · 運行中）
+                          方案 C（主帳本 · Taker）
                         </th>
-                        <th className="py-2.5 font-medium">方案 B（對照帳本）</th>
+                        <th className="py-2.5 font-medium">方案 B（對照 · Taker）</th>
+                        <th className="py-2.5 font-semibold text-[#0D9488] dark:text-[#2DD4BF]">
+                          Maker（Post-Only 掛單）
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-900/[0.05] tabular-nums dark:divide-white/[0.05]">
@@ -721,6 +790,9 @@ export function ShadowPaperPanel({
                           </td>
                           <td className={`py-2.5 ${r.clsB || 'text-slate-600 dark:text-[#CBD5E1]'}`}>
                             {r.valB}
+                          </td>
+                          <td className={`py-2.5 ${r.clsM || 'font-medium text-slate-900 dark:text-white'}`}>
+                            {r.valM}
                           </td>
                         </tr>
                       ))}
@@ -981,6 +1053,173 @@ export function ShadowPaperPanel({
                   );
                 })}
               </div>
+            )}
+          </div>
+
+          {/* Post-Only Maker Shadow Ledger Recent Trades */}
+          <div className="bento-card p-5">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-2.5">
+              <div>
+                <h2 className="text-[15px] font-semibold text-slate-900 dark:text-white">
+                  Maker（Post-Only 掛單對照）近期模擬紀錄
+                </h2>
+                <p className="mt-0.5 text-[12px] text-slate-500 dark:text-[#8B92A5]">
+                  獨立讀取 /paper.json 嘅 recent_maker_trades（0% 費＋20% 返佣，嚴格跌穿掛單價先成交，唔會混入主帳本）。
+                </p>
+              </div>
+              <span className="tabular-nums rounded-full bg-[#14B8A6]/[0.12] px-2.5 py-0.5 text-[11.5px] font-semibold text-[#0D9488] dark:text-[#2DD4BF]">
+                {(data.recent_maker_trades ?? []).length} 筆掛單紀錄
+              </span>
+            </div>
+
+            {(data.recent_maker_trades ?? []).length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-900/[0.1] px-4 py-5 text-center text-[13px] text-slate-500 dark:border-white/[0.1] dark:text-[#8B92A5]">
+                暫無 Maker Post-Only 模擬紀錄（需於官方 Chainlink K 鎖定後且盤口跌穿限價掛單先會成交）。
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-col gap-2 md:hidden">
+                  {(data.recent_maker_trades ?? []).map((row) => {
+                    const fillMeta = getFillBadgeMeta(row.fill_status);
+                    const attrMeta = getAttributionMeta(row.attribution, row.fill_status);
+                    return (
+                      <div key={row.trade_uid} className="bento-subcard flex flex-col gap-1.5 p-3 text-[12px]">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className="tabular-nums font-semibold text-slate-900 dark:text-white">
+                              {row.window_id}
+                            </span>
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-semibold ${
+                                row.direction === 'UP'
+                                  ? 'bg-[#14B8A6]/[0.15] text-[#0D9488] dark:text-[#2DD4BF]'
+                                  : 'bg-[#3B82F6]/[0.14] text-[#2563EB] dark:text-[#60A5FA]'
+                              }`}
+                            >
+                              {row.direction}
+                            </span>
+                          </div>
+                          <span className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${fillMeta.className}`}>
+                            {fillMeta.label}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                          <span className="text-slate-600 dark:text-[#CBD5E1]">
+                            限價{' '}
+                            <strong className="text-slate-900 dark:text-white">
+                              {row.fill_price_vwap != null ? `$${row.fill_price_vwap.toFixed(2)}` : '--'}
+                            </strong>{' '}
+                            · 勝率 {(row.p_true * 100).toFixed(1)}% · EV{' '}
+                            {row.ev_at_sig >= 0 ? '+' : ''}
+                            {(row.ev_at_sig * 100).toFixed(2)}%
+                          </span>
+                          <span
+                            className={`font-semibold ${
+                              row.net_pnl == null
+                                ? 'text-slate-400 dark:text-[#8B92A5]'
+                                : row.net_pnl > 0
+                                  ? 'text-[#059669] dark:text-[#34D399]'
+                                  : row.net_pnl < 0
+                                    ? 'text-rose-500 dark:text-rose-400'
+                                    : 'text-slate-600 dark:text-[#CBD5E1]'
+                            }`}
+                          >
+                            {row.net_pnl != null
+                              ? `${row.net_pnl >= 0 ? '+' : ''}$${row.net_pnl.toFixed(2)}`
+                              : row.fill_status === 'FILLED'
+                                ? '待結算'
+                                : '未成交'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className={attrMeta.className}>{attrMeta.label}</span>
+                          <span className="tabular-nums text-slate-400 dark:text-[#8B92A5]">
+                            {formatSignalTime(row.signal_ts)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full min-w-[600px] text-left text-[12.5px]">
+                    <thead>
+                      <tr className="border-b border-slate-900/[0.08] text-[11.5px] text-slate-500 dark:border-white/[0.06] dark:text-[#8B92A5]">
+                        <th className="py-2 pr-3 font-medium">窗口 / 時間</th>
+                        <th className="py-2 pr-3 font-medium">方向 / 桶</th>
+                        <th className="py-2 pr-3 font-medium">狀態</th>
+                        <th className="py-2 pr-3 font-medium">限價成交</th>
+                        <th className="py-2 pr-3 font-medium">模型勝率 / EV</th>
+                        <th className="py-2 pr-3 font-medium">淨損益（含返佣）</th>
+                        <th className="py-2 font-medium">歸因</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-900/[0.05] tabular-nums dark:divide-white/[0.05]">
+                      {(data.recent_maker_trades ?? []).map((row) => {
+                        const fillMeta = getFillBadgeMeta(row.fill_status);
+                        const attrMeta = getAttributionMeta(row.attribution, row.fill_status);
+                        return (
+                          <tr key={row.trade_uid}>
+                            <td className="py-2 pr-3">
+                              <div className="font-medium text-slate-900 dark:text-white">{row.window_id}</div>
+                              <div className="text-[11px] text-slate-400 dark:text-[#8B92A5]">
+                                {formatSignalTime(row.signal_ts)}
+                              </div>
+                            </td>
+                            <td className="py-2 pr-3">
+                              <span
+                                className={`mr-1.5 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${
+                                  row.direction === 'UP'
+                                    ? 'bg-[#14B8A6]/[0.15] text-[#0D9488] dark:text-[#2DD4BF]'
+                                    : 'bg-[#3B82F6]/[0.14] text-[#2563EB] dark:text-[#60A5FA]'
+                                }`}
+                              >
+                                {row.direction}
+                              </span>
+                              <span className="text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
+                                {row.bucket_id}
+                              </span>
+                            </td>
+                            <td className="py-2 pr-3">
+                              <span className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${fillMeta.className}`}>
+                                {fillMeta.label}
+                              </span>
+                            </td>
+                            <td className="py-2 pr-3 font-medium text-slate-900 dark:text-white">
+                              {row.fill_price_vwap != null ? `$${row.fill_price_vwap.toFixed(2)}` : '--'}
+                            </td>
+                            <td className="py-2 pr-3 text-slate-600 dark:text-[#CBD5E1]">
+                              {(row.p_true * 100).toFixed(1)}% / {row.ev_at_sig >= 0 ? '+' : ''}
+                              {(row.ev_at_sig * 100).toFixed(2)}%
+                            </td>
+                            <td
+                              className={`py-2 pr-3 font-semibold ${
+                                row.net_pnl == null
+                                  ? 'text-slate-400 dark:text-[#8B92A5]'
+                                  : row.net_pnl > 0
+                                    ? 'text-[#059669] dark:text-[#34D399]'
+                                    : row.net_pnl < 0
+                                      ? 'text-rose-500 dark:text-rose-400'
+                                      : 'text-slate-600 dark:text-[#CBD5E1]'
+                              }`}
+                            >
+                              {row.net_pnl != null
+                                ? `${row.net_pnl >= 0 ? '+' : ''}$${row.net_pnl.toFixed(2)}`
+                                : row.fill_status === 'FILLED'
+                                  ? '待結算'
+                                  : '未成交'}
+                            </td>
+                            <td className={`whitespace-nowrap py-2 text-[11.5px] ${attrMeta.className}`}>
+                              {attrMeta.label}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </div>
 
