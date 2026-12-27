@@ -232,7 +232,7 @@ function getEvalStatusMeta(reason: string): { hint: string; className: string } 
   }
   if (reason.includes('HIGH_PX_')) {
     return {
-      hint: '≥$0.82 高負偏態合約需等剩餘 ≤65s 先准進場',
+      hint: '≥$0.82 高負偏態合約需等剩餘 ≤60s 先准進場',
       className:
         'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300',
     };
@@ -380,7 +380,7 @@ export function ShadowPaperPanel({
             方案 B：對照帳本
           </span>
           <span className="rounded-full border border-[#14B8A6]/25 bg-[#14B8A6]/[0.1] px-2.5 py-0.5 text-[11.5px] font-medium text-[#0D9488] dark:text-[#2DD4BF]">
-            Maker：Post-Only 掛單對照（0%費＋20%返佣）
+            Maker：Post-Only 加固掛單（T≤50s · ≥5.5¢折讓）
           </span>
           <span className="rounded-full border border-amber-500/20 bg-amber-500/[0.1] px-2.5 py-0.5 text-[11.5px] text-amber-700 dark:text-amber-300">
             純探針：僅訊號被攔截時記錄
@@ -388,17 +388,17 @@ export function ShadowPaperPanel({
           {data?.strategy_version && (
             <span
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                data.strategy_version.includes('v7')
+                data.strategy_version.includes('v8')
                   ? 'bg-[#10B981]/[0.14] text-[#059669] ring-1 ring-[#10B981]/25 dark:text-[#34D399]'
                   : 'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300'
               }`}
             >
-              {data.strategy_version.includes('v7')
-                ? `後端已升至 v7 第一性原理${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
-                : data.strategy_version.includes('v6')
-                  ? '後端運行 v6（待升 v7）'
-                  : data.strategy_version.includes('v5')
-                    ? '後端運行 v5（待升 v7）'
+              {data.strategy_version.includes('v8')
+                ? `後端已升至 v8 驗證優勢版${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                : data.strategy_version.includes('v7')
+                  ? '後端運行 v7（待升 v8）'
+                  : data.strategy_version.includes('v6')
+                    ? '後端運行 v6（待升 v8）'
                     : `後端舊版 (${data.strategy_version})`}
             </span>
           )}
@@ -738,7 +738,7 @@ export function ShadowPaperPanel({
                       方案 C（主帳本）vs 方案 B（Taker 對照）vs Maker（Post-Only 掛單對照）
                     </h2>
                     <p className="mt-0.5 text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                      三個帳本共用同一套第一性原理引擎：方案 B 作無軟封禁／熔斷對照；Maker 模擬 0% 費＋20% 返佣、嚴格跌穿掛單價先成交（含 150–250ms 掛／撤單延遲）。
+                      三個帳本共用同一套 v8 驗證優勢引擎：方案 B 作無軟封禁／熔斷對照；Maker 模擬 0% 費＋20% 返佣、限最後 50s 且 p_true ≥ 68%／折讓 ≥ 5.5¢ 並嚴格跌穿先成交（含 CEX 領先主動撤單與 150–250ms 延遲）。
                       {data.probe
                         ? ` 純探針目前紀錄 ${data.probe.total_signals} 筆（成交 ${data.probe.filled_trades}）。`
                         : ''}
@@ -1064,7 +1064,7 @@ export function ShadowPaperPanel({
                   Maker（Post-Only 掛單對照）近期模擬紀錄
                 </h2>
                 <p className="mt-0.5 text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                  獨立讀取 /paper.json 嘅 recent_maker_trades（0% 費＋20% 返佣，嚴格跌穿掛單價先成交，唔會混入主帳本）。
+                  獨立讀取 /paper.json 嘅 recent_maker_trades（0% 費＋20% 返佣，限 T≤50s、p≥68%、≥5.5¢ 折讓並嚴格跌穿先成交，唔會混入主帳本）。
                 </p>
               </div>
               <span className="tabular-nums rounded-full bg-[#14B8A6]/[0.12] px-2.5 py-0.5 text-[11.5px] font-semibold text-[#0D9488] dark:text-[#2DD4BF]">
@@ -1074,7 +1074,7 @@ export function ShadowPaperPanel({
 
             {(data.recent_maker_trades ?? []).length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-900/[0.1] px-4 py-5 text-center text-[13px] text-slate-500 dark:border-white/[0.1] dark:text-[#8B92A5]">
-                暫無 Maker Post-Only 模擬紀錄（需於官方 Chainlink K 鎖定後且盤口跌穿限價掛單先會成交）。
+                暫無 Maker Post-Only 模擬紀錄（僅於最後 50s、p_true ≥ 68% 且折讓 ≥ 5.5¢ 並嚴格跌穿限價掛單先會成交）。
               </div>
             ) : (
               <>
