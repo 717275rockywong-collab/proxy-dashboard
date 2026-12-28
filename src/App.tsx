@@ -460,8 +460,14 @@ export function App() {
   const dailyDrawdownPct = liveData?.watchdog
     ? liveData.watchdog.daily_drawdown_pct * 100
     : null;
+  const tradesGateTargetMatch = liveData?.gates
+    ?.find((g) => g.id === 'trades_count')
+    ?.target_display?.match(/\d+/);
+  const gateTargetTrades = tradesGateTargetMatch ? Number(tradesGateTargetMatch[0]) : 100;
   const gateProgressPct =
-    settledTrades != null ? Math.min(100, Math.round((settledTrades / 50) * 100)) : 0;
+    settledTrades != null
+      ? Math.min(100, Math.round((settledTrades / gateTargetTrades) * 100))
+      : 0;
 
   // Match v8 Risk-Parity core MAX_EXPOSURE_PCT = 1.25% (value <$0.70: 1.00%, high >=$0.80: 1.00%)
   const exposurePct = 0.0125;
@@ -1153,7 +1159,7 @@ export function App() {
                       </div>
                     </div>
                     <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                      目標 ≥ 50 筆影子成交
+                      目標 ≥ {gateTargetTrades} 筆影子成交
                     </div>
                   </div>
 
@@ -1167,7 +1173,9 @@ export function App() {
                         {settledTrades != null ? `${gateProgressPct}%` : '--'}
                       </span>
                       <span className="tabular-nums text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
-                        {settledTrades != null ? `${settledTrades} / 50 筆` : '待連線 /paper.json'}
+                        {settledTrades != null
+                          ? `${settledTrades} / ${gateTargetTrades} 筆`
+                          : '待連線 /paper.json'}
                       </span>
                     </div>
                     <WavyProgressBar percent={gateProgressPct} />
