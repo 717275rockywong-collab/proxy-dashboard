@@ -95,12 +95,28 @@ export interface WindowSummary {
   down_best_ask?: number | null;
 }
 
+export interface NotificationTelemetry {
+  discord_enabled: boolean;
+  discord_webhook_masked?: string | null;
+  config_source?: string;
+  admin_token_required?: boolean;
+  bark_enabled?: boolean;
+  ntfy_enabled?: boolean;
+  notify_on_fill: boolean;
+  notify_on_settle: boolean;
+  notify_on_alert: boolean;
+  summary_interval_mins: number;
+  sent_count: number;
+  failed_count: number;
+}
+
 export interface PaperPayload {
   mode?: string;
   strategy_version?: string;
   ledger_epoch?: string;
   uptime_secs?: number;
   eval_latency_us?: number;
+  notifications?: NotificationTelemetry | null;
   initial_bankroll?: number;
   calibration_version?: string;
   spot_mid?: number;

@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Bell,
   Check,
   ChevronRight,
   Copy,
@@ -24,6 +25,7 @@ import {
 import { Sidebar, type NavTabId } from './components/Sidebar';
 import { MobileTabBar } from './components/MobileTabBar';
 import { ShadowPaperPanel } from './components/ShadowPaperPanel';
+import { DiscordSettingsPanel } from './components/DiscordSettingsPanel';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { SparklineChart } from './components/SparklineChart';
 import { WavyProgressBar } from './components/WavyProgressBar';
@@ -52,7 +54,7 @@ const TAB_TITLES: Record<NavTabId, string> = {
   dashboard: 'BTC 5m 影子交易',
   connections: '影子帳本 (/paper)',
   proxies: '狀態桶（方案 C 分類）',
-  config: '方案 C 風控參數',
+  config: '風控參數與 Discord 通知',
   tools: 'Platt 離線校準',
 };
 
@@ -1101,25 +1103,47 @@ export function App() {
                     </div>
                   </div>
 
-                  <div className="bento-subcard flex items-center justify-between gap-2 px-3.5 py-2.5">
-                    <div className="min-w-0">
-                      <div className="text-[12.5px] font-medium text-slate-700 dark:text-[#E5E7EB]">
-                        SHADOW_READ_ONLY
+                  <div className="flex flex-col gap-2">
+                    <div className="bento-subcard flex items-center justify-between gap-2 px-3.5 py-2.5">
+                      <div className="min-w-0">
+                        <div className="text-[12.5px] font-medium text-slate-700 dark:text-[#E5E7EB]">
+                          SHADOW_READ_ONLY
+                        </div>
+                        <div className="tabular-nums text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
+                          {!liveSync
+                            ? '已暫停同步 /paper.json'
+                            : windowRemaining != null && windowRemaining >= 16 && windowRemaining <= 95
+                              ? '尾盤 1.0s 同步 /paper.json'
+                              : '平時 2.5s 同步 /paper.json'}
+                        </div>
                       </div>
-                      <div className="tabular-nums text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
-                        {!liveSync
-                          ? '已暫停同步 /paper.json'
-                          : windowRemaining != null && windowRemaining >= 16 && windowRemaining <= 95
-                            ? '尾盤 1.0s 同步 /paper.json'
-                            : '平時 2.5s 同步 /paper.json'}
-                      </div>
+                      <ToggleSwitch
+                        checked={liveSync}
+                        onChange={handleToggleLiveSync}
+                        ariaLabel="切換自動同步"
+                        size="sm"
+                      />
                     </div>
-                    <ToggleSwitch
-                      checked={liveSync}
-                      onChange={handleToggleLiveSync}
-                      ariaLabel="切換自動同步"
-                      size="sm"
-                    />
+
+                    <button
+                      id="overview-discord-shortcut"
+                      type="button"
+                      onClick={() => setActiveTab('config')}
+                      className="bento-subcard flex cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors hover:bg-slate-900/[0.04] dark:hover:bg-white/[0.06]"
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-2 text-[12px] font-medium text-slate-700 dark:text-[#E5E7EB]">
+                        <Bell className="h-3.5 w-3.5 shrink-0 text-[#5865F2] dark:text-[#818CF8]" />
+                        <span className="truncate">
+                          Discord 通知：
+                          {!liveData
+                            ? '待連線'
+                            : liveData.notifications?.discord_enabled
+                              ? '已連接'
+                              : '未設定'}
+                        </span>
+                      </span>
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    </button>
                   </div>
                 </div>
 
@@ -1700,6 +1724,18 @@ export function App() {
             </div>
           ) : activeTab === 'config' ? (
             <div className="flex flex-col gap-4">
+              <DiscordSettingsPanel
+                apiBase={apiBase}
+                onUpdateApiBase={handleSaveApiBase}
+                notifications={liveData?.notifications}
+                backendConnected={Boolean(liveData)}
+                onRefreshLive={() => {
+                  if (apiBase) {
+                    void fetchPaperSnapshot(apiBase);
+                  }
+                }}
+              />
+
               <div className="bento-card flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 text-[13px] text-slate-500 dark:text-[#8B92A5]">
                 <span>
                   以下參數對應 <strong className="font-semibold text-slate-900 dark:text-white">方案 C（主帳本 · v8 驗證優勢版）</strong>；方案 B 為無軟封禁對照、Maker 為加固 Post-Only 掛單對照。
