@@ -55,6 +55,7 @@ export interface RecentTradeRow {
   net_pnl?: number | null;
   attribution?: string | null;
   signal_ts: number;
+  latency_ms?: number | null;
 }
 
 export interface SystemEventRow {
@@ -95,6 +96,85 @@ export interface WindowSummary {
   down_best_ask?: number | null;
 }
 
+export interface ExecutionLatencyBreakdown {
+  action: 'NewOrder' | 'CancelOrder' | string;
+  sign_ms: number;
+  submit_ms: number;
+  queue_ms: number;
+  tail_ms: number;
+  total_ms: number;
+  live_rtt_ms?: number | null;
+  rtt_source: string;
+}
+
+export interface ClobRttProbeState {
+  enabled: boolean;
+  status: 'LIVE' | 'FALLBACK' | 'DISABLED' | string;
+  last_rtt_ms?: number | null;
+  ewma_rtt_ms?: number | null;
+  min_rtt_ms?: number | null;
+  max_rtt_ms?: number | null;
+  samples: number;
+  failures: number;
+  last_probe_ts?: number | null;
+}
+
+export interface ExecutionLatencyTelemetry {
+  model: string;
+  probe: ClobRttProbeState;
+  sample_count: number;
+  avg_total_ms: number;
+  p50_ms: number;
+  p95_ms: number;
+  tail_spike_count: number;
+  last_order?: ExecutionLatencyBreakdown | null;
+}
+
+export interface ActiveConfigSummary {
+  window_min_secs: number;
+  window_max_secs: number;
+  price_min: number;
+  price_max: number;
+  high_price_max_secs: number;
+  student_t_df: number;
+  student_t_scale_mode: string;
+  har_rv_floor: boolean;
+  oracle_noise_usd: number;
+  oracle_noise_bps: number;
+  base_edge: number;
+  value_min_edge: number;
+  min_roi_pct: number;
+  market_prior_alpha: number;
+  max_model_market_divergence: number;
+  max_ask_drop_2s: number;
+  max_adverse_fill_drop: number;
+  max_adverse_fill_slippage: number;
+  vol_shock_ratio_max: number;
+  kelly_multiplier: number;
+  max_exposure_pct: number;
+  max_value_exposure_pct: number;
+  max_high_price_exposure_pct: number;
+  maker_min_margin: number;
+  maker_max_secs: number;
+  maker_min_p_true: number;
+  maker_price_max: number;
+  maker_rebate_rate: number;
+  latency_min_ms: number;
+  latency_max_ms: number;
+  sign_latency_min_ms: number;
+  sign_latency_max_ms: number;
+  submit_latency_min_ms: number;
+  submit_latency_max_ms: number;
+  queue_latency_min_ms: number;
+  queue_latency_max_ms: number;
+  tail_spike_prob: number;
+  tail_spike_min_ms: number;
+  tail_spike_max_ms: number;
+  clob_rtt_probe_enabled: boolean;
+  watchdog_max_daily_drawdown_pct: number;
+  watchdog_max_consec_losses: number;
+}
+
 export interface NotificationTelemetry {
   discord_enabled: boolean;
   discord_webhook_masked?: string | null;
@@ -116,7 +196,9 @@ export interface PaperPayload {
   ledger_epoch?: string;
   uptime_secs?: number;
   eval_latency_us?: number;
+  execution_latency?: ExecutionLatencyTelemetry | null;
   notifications?: NotificationTelemetry | null;
+  active_config?: ActiveConfigSummary | null;
   initial_bankroll?: number;
   calibration_version?: string;
   spot_mid?: number;

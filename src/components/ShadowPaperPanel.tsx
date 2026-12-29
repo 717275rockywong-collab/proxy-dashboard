@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  Download,
   GitCompareArrows,
   Link2,
   RefreshCw,
@@ -140,6 +141,101 @@ function formatSignalTime(ts: number): string {
     second: '2-digit',
     hour12: false,
   });
+}
+
+function formatHktTimestamp(ts: number): string {
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Hong_Kong',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date(ts * 1000));
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}:${get('second')}`;
+}
+
+function formatHktDateStamp(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Hong_Kong',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+  return `${get('year')}${get('month')}${get('day')}`;
+}
+
+function escapeCsvCell(value: string | number | null | undefined): string {
+  if (value == null) return '';
+  const str = String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function buildCsvFilename(epoch: string | undefined, scope: string): string {
+  const safeEpoch = (epoch || 'shadow').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeScope = scope.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `pm-btc5m-${safeEpoch}-${safeScope}-${formatHktDateStamp()}.csv`;
+}
+
+function downloadTradesCsv(rows: RecentTradeRow[], filename: string): void {
+  if (rows.length === 0) return;
+  const headers = [
+    '時間(HKT)',
+    '紀錄ID',
+    '帳本',
+    '窗口ID',
+    '方向',
+    '狀態桶',
+    '成交狀態',
+    '成交均價($)',
+    '模型勝率(%)',
+    '訊號EV(%)',
+    '淨損益($)',
+    '歸因',
+    '執行延遲(ms)',
+  ];
+  const lines = [headers.map(escapeCsvCell).join(',')];
+  for (const row of rows) {
+    lines.push(
+      [
+        formatHktTimestamp(row.signal_ts),
+        row.trade_uid,
+        row.ledger_type,
+        row.window_id,
+        row.direction,
+        row.bucket_id,
+        row.fill_status,
+        row.fill_price_vwap != null ? row.fill_price_vwap.toFixed(4) : '',
+        (row.p_true * 100).toFixed(2),
+        (row.ev_at_sig * 100).toFixed(2),
+        row.net_pnl != null ? row.net_pnl.toFixed(4) : '',
+        row.attribution ?? '',
+        row.latency_ms != null ? row.latency_ms : '',
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  }
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], {
+    type: 'text/csv;charset=utf-8;',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function getFillBadgeMeta(status: string): { label: string; className: string } {
@@ -380,7 +476,7 @@ export function ShadowPaperPanel({
             方案 B：對照帳本
           </span>
           <span className="rounded-full border border-[#14B8A6]/25 bg-[#14B8A6]/[0.1] px-2.5 py-0.5 text-[11.5px] font-medium text-[#0D9488] dark:text-[#2DD4BF]">
-            Maker：Post-Only 加固掛單（T≤50s · ≥5.5¢折讓）
+            Maker：Post-Only 加固掛單（T≤{Math.round(data?.active_config?.maker_max_secs ?? 50)}s · ≥{((data?.active_config?.maker_min_margin ?? 0.065) * 100).toFixed(1)}¢折讓 · 上限 ${(data?.active_config?.maker_price_max ?? 0.76).toFixed(2)}）
           </span>
           <span className="rounded-full border border-amber-500/20 bg-amber-500/[0.1] px-2.5 py-0.5 text-[11.5px] text-amber-700 dark:text-amber-300">
             純探針：僅訊號被攔截時記錄
@@ -738,7 +834,7 @@ export function ShadowPaperPanel({
                       方案 C（主帳本）vs 方案 B（Taker 對照）vs Maker（Post-Only 掛單對照）
                     </h2>
                     <p className="mt-0.5 text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                      三個帳本共用同一套 v8 驗證優勢引擎：方案 B 作無軟封禁／熔斷對照；Maker 模擬 0% 費＋20% 返佣、限最後 50s 且 p_true ≥ 68%／折讓 ≥ 5.5¢ 並嚴格跌穿先成交（含 CEX 領先主動撤單與 150–250ms 延遲）。
+                      三個帳本共用同一套影子引擎（{data.strategy_version ?? 'plan-c-v8-v6opt'}）：方案 B 作無軟封禁／熔斷對照；Maker 模擬 0% 費＋{Math.round((data.active_config?.maker_rebate_rate ?? 0.2) * 100)}% 返佣、限最後 {Math.round(data.active_config?.maker_max_secs ?? 50)}s 且 p_true ≥ {Math.round((data.active_config?.maker_min_p_true ?? 0.68) * 100)}%／折讓 ≥ {((data.active_config?.maker_min_margin ?? 0.065) * 100).toFixed(1)}¢／上限 ${(data.active_config?.maker_price_max ?? 0.76).toFixed(2)} 並嚴格跌穿先成交（含 CEX 領先撤單與三段式 {data.active_config?.latency_min_ms ?? 150}–{data.active_config?.latency_max_ms ?? 650}ms 延遲模擬）。
                       {data.probe
                         ? ` 純探針目前紀錄 ${data.probe.total_signals} 筆（成交 ${data.probe.filled_trades}）。`
                         : ''}
@@ -814,9 +910,27 @@ export function ShadowPaperPanel({
                   同一窗口、方向同時間觸發嘅訊號會合併標示，避免誤以為係獨立兩筆交易。
                 </p>
               </div>
-              <span className="tabular-nums rounded-full bg-slate-900/[0.05] px-2.5 py-0.5 text-[11.5px] font-medium text-slate-600 dark:bg-white/[0.07] dark:text-[#CBD5E1]">
-                顯示 {filteredTradeGroups.length} / {tradeGroups.length} 組訊號
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="tabular-nums rounded-full bg-slate-900/[0.05] px-2.5 py-0.5 text-[11.5px] font-medium text-slate-600 dark:bg-white/[0.07] dark:text-[#CBD5E1]">
+                  顯示 {filteredTradeGroups.length} / {tradeGroups.length} 組訊號
+                </span>
+                <button
+                  type="button"
+                  disabled={filteredTradeGroups.length === 0}
+                  onClick={() => {
+                    const rows = filteredTradeGroups.flatMap((g) => g.rows);
+                    downloadTradesCsv(
+                      rows,
+                      buildCsvFilename(data.ledger_epoch, tradeFilter)
+                    );
+                  }}
+                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-900/[0.09] bg-slate-900/[0.03] px-2.5 text-[11.5px] font-medium text-slate-700 transition-colors hover:bg-slate-900/[0.07] disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-[#E5E7EB] dark:hover:bg-white/[0.09]"
+                  title="將目前篩選結果匯出為 Excel 相容 UTF-8 CSV（含 HKT 時間與延遲）"
+                >
+                  <Download className="h-3.5 w-3.5 text-[#3B82F6]" />
+                  匯出 CSV
+                </button>
+              </div>
             </div>
 
             {tradeGroups.length > 0 && (
@@ -1057,6 +1171,14 @@ export function ShadowPaperPanel({
           </div>
 
           {/* Post-Only Maker Shadow Ledger Recent Trades */}
+          {(() => {
+            const makerMaxSecs = Math.round(data.active_config?.maker_max_secs ?? 50);
+            const makerMinP = Math.round((data.active_config?.maker_min_p_true ?? 0.68) * 100);
+            const makerMarginCents = ((data.active_config?.maker_min_margin ?? 0.065) * 100).toFixed(1);
+            const makerPriceMax = (data.active_config?.maker_price_max ?? 0.76).toFixed(2);
+            const makerRebatePct = Math.round((data.active_config?.maker_rebate_rate ?? 0.2) * 100);
+            const makerRows = data.recent_maker_trades ?? [];
+            return (
           <div className="bento-card p-5">
             <div className="mb-3 flex flex-wrap items-start justify-between gap-2.5">
               <div>
@@ -1064,17 +1186,34 @@ export function ShadowPaperPanel({
                   Maker（Post-Only 掛單對照）近期模擬紀錄
                 </h2>
                 <p className="mt-0.5 text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                  獨立讀取 /paper.json 嘅 recent_maker_trades（0% 費＋20% 返佣，限 T≤50s、p≥68%、≥5.5¢ 折讓並嚴格跌穿先成交，唔會混入主帳本）。
+                  獨立讀取 /paper.json 嘅 recent_maker_trades（0% 費＋{makerRebatePct}% 返佣，限 T≤{makerMaxSecs}s、p≥{makerMinP}%、≥{makerMarginCents}¢ 折讓、上限 ${makerPriceMax} 並嚴格跌穿先成交，唔會混入主帳本）。
                 </p>
               </div>
-              <span className="tabular-nums rounded-full bg-[#14B8A6]/[0.12] px-2.5 py-0.5 text-[11.5px] font-semibold text-[#0D9488] dark:text-[#2DD4BF]">
-                {(data.recent_maker_trades ?? []).length} 筆掛單紀錄
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="tabular-nums rounded-full bg-[#14B8A6]/[0.12] px-2.5 py-0.5 text-[11.5px] font-semibold text-[#0D9488] dark:text-[#2DD4BF]">
+                  {makerRows.length} 筆掛單紀錄
+                </span>
+                <button
+                  type="button"
+                  disabled={makerRows.length === 0}
+                  onClick={() =>
+                    downloadTradesCsv(
+                      makerRows,
+                      buildCsvFilename(data.ledger_epoch, 'maker')
+                    )
+                  }
+                  className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-900/[0.09] bg-slate-900/[0.03] px-2.5 text-[11.5px] font-medium text-slate-700 transition-colors hover:bg-slate-900/[0.07] disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-[#E5E7EB] dark:hover:bg-white/[0.09]"
+                  title="匯出 Maker Post-Only 模擬紀錄為 Excel 相容 UTF-8 CSV"
+                >
+                  <Download className="h-3.5 w-3.5 text-[#14B8A6]" />
+                  匯出 CSV
+                </button>
+              </div>
             </div>
 
-            {(data.recent_maker_trades ?? []).length === 0 ? (
+            {makerRows.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-900/[0.1] px-4 py-5 text-center text-[13px] text-slate-500 dark:border-white/[0.1] dark:text-[#8B92A5]">
-                暫無 Maker Post-Only 模擬紀錄（僅於最後 50s、p_true ≥ 68% 且折讓 ≥ 5.5¢ 並嚴格跌穿限價掛單先會成交）。
+                暫無 Maker Post-Only 模擬紀錄（僅於最後 {makerMaxSecs}s、p_true ≥ {makerMinP}%、上限 ${makerPriceMax} 且折讓 ≥ {makerMarginCents}¢ 並嚴格跌穿限價掛單先會成交）。
               </div>
             ) : (
               <>
@@ -1222,6 +1361,8 @@ export function ShadowPaperPanel({
               </>
             )}
           </div>
+            );
+          })()}
 
           {/* 6-Bucket Bandit Snapshot (Plan C classification with W_k bar & mobile cards) */}
           <div className="bento-card p-5">

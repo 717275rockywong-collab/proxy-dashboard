@@ -26,6 +26,7 @@ import { Sidebar, type NavTabId } from './components/Sidebar';
 import { MobileTabBar } from './components/MobileTabBar';
 import { ShadowPaperPanel } from './components/ShadowPaperPanel';
 import { DiscordSettingsPanel } from './components/DiscordSettingsPanel';
+import { LatencyHealthCard } from './components/LatencyHealthCard';
 import { ToggleSwitch } from './components/ToggleSwitch';
 import { SparklineChart } from './components/SparklineChart';
 import { WavyProgressBar } from './components/WavyProgressBar';
@@ -33,7 +34,11 @@ import {
   TrafficTrendChart,
   type TrafficPoint,
 } from './components/TrafficTrendChart';
-import type { BucketState, PaperPayload } from './types/paper';
+import type {
+  ActiveConfigSummary,
+  BucketState,
+  PaperPayload,
+} from './types/paper';
 
 type ThemeMode = 'dark' | 'light';
 
@@ -56,6 +61,52 @@ const TAB_TITLES: Record<NavTabId, string> = {
   proxies: '狀態桶（方案 C 分類）',
   config: '風控參數與 Discord 通知',
   tools: 'Platt 離線校準',
+};
+
+// Fallback parameters matching current v6-opt-20261228 defaults when backend is offline
+const DEFAULT_ACTIVE_CONFIG: ActiveConfigSummary = {
+  window_min_secs: 16,
+  window_max_secs: 90,
+  price_min: 0.65,
+  price_max: 0.85,
+  high_price_max_secs: 50,
+  student_t_df: 5.0,
+  student_t_scale_mode: 'variance',
+  har_rv_floor: false,
+  oracle_noise_usd: 4.5,
+  oracle_noise_bps: 2.0,
+  base_edge: 0.03,
+  value_min_edge: 0.045,
+  min_roi_pct: 0.0,
+  market_prior_alpha: 0.55,
+  max_model_market_divergence: 0.15,
+  max_ask_drop_2s: 0.04,
+  max_adverse_fill_drop: 0.03,
+  max_adverse_fill_slippage: 0.05,
+  vol_shock_ratio_max: 2.2,
+  kelly_multiplier: 0.15,
+  max_exposure_pct: 0.0125,
+  max_value_exposure_pct: 0.01,
+  max_high_price_exposure_pct: 0.008,
+  maker_min_margin: 0.065,
+  maker_max_secs: 50,
+  maker_min_p_true: 0.68,
+  maker_price_max: 0.76,
+  maker_rebate_rate: 0.2,
+  latency_min_ms: 150,
+  latency_max_ms: 650,
+  sign_latency_min_ms: 3,
+  sign_latency_max_ms: 10,
+  submit_latency_min_ms: 120,
+  submit_latency_max_ms: 220,
+  queue_latency_min_ms: 30,
+  queue_latency_max_ms: 85,
+  tail_spike_prob: 0.1,
+  tail_spike_min_ms: 100,
+  tail_spike_max_ms: 250,
+  clob_rtt_probe_enabled: true,
+  watchdog_max_daily_drawdown_pct: 0.035,
+  watchdog_max_consec_losses: 4,
 };
 
 function getInitialTheme(): ThemeMode {
@@ -397,6 +448,9 @@ export function App() {
       : null;
   const backendVersion = liveData?.strategy_version ?? null;
   const backendEpoch = liveData?.ledger_epoch ?? null;
+  const hasLiveConfig = Boolean(liveData?.active_config);
+  const cfg = liveData?.active_config ?? DEFAULT_ACTIVE_CONFIG;
+  const isBackendV6Opt = Boolean(backendVersion?.includes('v6opt'));
   const isBackendV8 = Boolean(backendVersion?.includes('v8'));
   const isBackendV7 = Boolean(backendVersion?.includes('v7'));
   const isBackendV6 = Boolean(backendVersion?.includes('v6'));
@@ -410,7 +464,11 @@ export function App() {
         : evalReason.startsWith('WAITING_OFFICIAL_PRICE_TO_BEAT')
           ? { label: '待鎖定官方 Chainlink K', detail: evalReason, tone: 'amber' as const }
           : evalReason.includes('HIGH_PX_')
-            ? { label: '高價負偏態待 ≤60s', detail: evalReason, tone: 'amber' as const }
+            ? {
+                label: `高價負偏態待 ≤${Math.round(cfg.high_price_max_secs)}s`,
+                detail: evalReason,
+                tone: 'amber' as const,
+              }
             : evalReason.startsWith('STRIKE_K_UNVERIFIED')
               ? { label: '基準價未驗證跳過', detail: evalReason, tone: 'amber' as const }
               : null;
@@ -471,8 +529,8 @@ export function App() {
       ? Math.min(100, Math.round((settledTrades / gateTargetTrades) * 100))
       : 0;
 
-  // Match v8 Risk-Parity core MAX_EXPOSURE_PCT = 1.25% (value <$0.70: 1.00%, high >=$0.80: 1.00%)
-  const exposurePct = 0.0125;
+  // Risk-Parity core MAX_EXPOSURE_PCT synced from backend active_config
+  const exposurePct = cfg.max_exposure_pct;
   const exposureUsd =
     bankroll != null ? Number((bankroll * exposurePct).toFixed(2)) : null;
   const availableUsd =
@@ -481,8 +539,11 @@ export function App() {
       : null;
 
   const inEntryZone =
-    windowRemaining != null && windowRemaining >= 16 && windowRemaining <= 70;
-  const inNoEntryFinal = windowRemaining != null && windowRemaining <= 15;
+    windowRemaining != null &&
+    windowRemaining >= cfg.window_min_secs &&
+    windowRemaining <= cfg.window_max_secs;
+  const inNoEntryFinal =
+    windowRemaining != null && windowRemaining < cfg.window_min_secs;
   const isPollingActive = Boolean(apiBase && liveSync);
   const liveBuckets = liveData?.buckets ?? null;
   const allowCount = liveBuckets
@@ -694,9 +755,9 @@ export function App() {
                             ? '已暫停刷新'
                             : '待連線'
                           : inEntryZone
-                            ? '可評估窗口 (16–70s)'
+                            ? `可評估窗口 (${Math.round(cfg.window_min_secs)}–${Math.round(cfg.window_max_secs)}s)`
                             : inNoEntryFinal
-                              ? '尾段禁開倉 (≤15s)'
+                              ? `尾段禁開倉 (≤${Math.max(0, Math.round(cfg.window_min_secs - 1))}s)`
                               : '觀望等待'}
                       </span>
                       {activeGuardAlert && (
@@ -730,25 +791,27 @@ export function App() {
                             className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
                               !backendVersion
                                 ? 'border-slate-900/[0.06] bg-slate-900/[0.04] text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]'
-                                : isBackendV8
+                                : isBackendV6Opt || isBackendV8
                                   ? 'border-[#10B981]/25 bg-[#10B981]/[0.12] text-[#059669] dark:text-[#34D399]'
                                   : 'border-amber-500/25 bg-amber-500/[0.12] text-amber-700 dark:text-amber-300'
                             }`}
                             title={
                               backendVersion
                                 ? `${backendVersion}${backendEpoch ? ` (${backendEpoch})` : ''}`
-                                : '尚未連線後端（顯示 v8 驗證優勢版基準）'
+                                : '尚未連線後端（顯示 v6-opt 基準）'
                             }
                           >
                             {!backendVersion
-                              ? 'v8 基準'
-                              : isBackendV8
-                                ? 'v8 驗證優勢版'
-                                : isBackendV7
-                                  ? 'v7（待升 v8）'
-                                  : isBackendV6
-                                    ? 'v6（待升 v8）'
-                                    : '舊版後端'}
+                              ? 'v6-opt 基準'
+                              : isBackendV6Opt
+                                ? 'v6-opt 優化版'
+                                : isBackendV8
+                                  ? 'v8 驗證優勢版'
+                                  : isBackendV7
+                                    ? 'v7'
+                                    : isBackendV6
+                                      ? 'v6'
+                                      : backendVersion}
                           </span>
                           <span className="rounded-md border border-slate-900/[0.06] bg-slate-900/[0.04] px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]">
                             唯讀影子
@@ -970,14 +1033,22 @@ export function App() {
                   </div>
 
                   <p className="text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
-                    四個帳本來自同一套 v8 驗證優勢影子引擎；方案 B、Maker 同純探針只作平行對照，唔會切換正在運行嘅策略。
+                    四個帳本來自同一套唯讀影子引擎（{backendVersion ?? 'plan-c-v8-v6opt'}）；方案 B、Maker 同純探針只作平行對照，唔會切換正在運行嘅策略。
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10.5px] text-slate-500 dark:text-[#8B92A5]">
-                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">5s 滯後 TWAP60</span>
-                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">防倒拖 HAR-RV</span>
-                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">反追高 +2¢ 上限</span>
-                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">等風險 1.25%/1.0%</span>
-                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">尾盤 16–70s</span>
+                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">同座標 CEX TWAP60</span>
+                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">
+                      {cfg.har_rv_floor ? '防倒拖 HAR-RV' : 'v6 短窗波動率'}
+                    </span>
+                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">
+                      價帶 ${cfg.price_min.toFixed(2)}–${cfg.price_max.toFixed(2)}
+                    </span>
+                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">
+                      等風險 {(cfg.max_exposure_pct * 100).toFixed(2)}%/{(cfg.max_value_exposure_pct * 100).toFixed(1)}%/{(cfg.max_high_price_exposure_pct * 100).toFixed(1)}%
+                    </span>
+                    <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">
+                      尾盤 {Math.round(cfg.window_min_secs)}–{Math.round(cfg.window_max_secs)}s
+                    </span>
                   </div>
                 </div>
 
@@ -1434,13 +1505,22 @@ export function App() {
                 </button>
               </section>
 
+              {/* Row 4.5: Live Realistic Execution Latency & Network Health */}
+              <LatencyHealthCard
+                executionLatency={liveData?.execution_latency}
+                feedHealth={liveData?.feed_health}
+                evalLatencyUs={liveData?.eval_latency_us}
+              />
+
               {/* Row 5: Full Width Real-Sampled Probability Trend Chart */}
               <section aria-label="即時勝率趨勢">
                 <div className="bento-card flex flex-col gap-3 overflow-hidden pt-5">
                   <div className="flex flex-wrap items-center justify-between gap-3 px-6">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-[15px] font-semibold text-slate-900 dark:text-white">
-                        BTC 5m 模型勝率趨勢（IQR 對齊 Student-t · HAR-RV · TWAP60）
+                        BTC 5m 模型勝率趨勢（
+                        {cfg.student_t_scale_mode === 'iqr' ? 'IQR 對齊' : '方差對齊'} Student-t ·{' '}
+                        {cfg.har_rv_floor ? 'HAR-RV' : '短窗波動'} · TWAP60）
                       </h2>
                       <span className="rounded-full bg-slate-900/[0.05] px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:bg-white/[0.06] dark:text-[#8B92A5]">
                         {trendData.length} 個真實採樣
@@ -1738,57 +1818,117 @@ export function App() {
 
               <div className="bento-card flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 text-[13px] text-slate-500 dark:text-[#8B92A5]">
                 <span>
-                  以下參數對應 <strong className="font-semibold text-slate-900 dark:text-white">方案 C（主帳本 · v8 驗證優勢版）</strong>；方案 B 為無軟封禁對照、Maker 為加固 Post-Only 掛單對照。
+                  以下參數對應{' '}
+                  <strong className="font-semibold text-slate-900 dark:text-white">
+                    方案 C（主帳本 · {backendVersion ?? 'plan-c-v8-v6opt'}）
+                  </strong>
+                  ；方案 B 為無軟封禁對照、Maker 為加固 Post-Only 掛單對照。
                 </span>
                 <span
                   className={`rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold ${
-                    !backendVersion
+                    !liveData
                       ? 'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-[#CBD5E1]'
-                      : isBackendV8
+                      : hasLiveConfig
                         ? 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]'
                         : 'bg-amber-500/[0.15] text-amber-700 dark:text-amber-300'
                   }`}
                 >
-                  {!backendVersion
-                    ? '未連線（顯示 v8 預設）'
-                    : isBackendV8
-                      ? `已同步：${backendVersion}${backendEpoch ? ` · ${backendEpoch}` : ''}`
-                      : `目前後端為 ${backendVersion}（部署後生效 v8）`}
+                  {!liveData
+                    ? '未連線（顯示 v6-opt 預設）'
+                    : hasLiveConfig
+                      ? `已即時同步 active_config · ${backendEpoch ?? 'live'}`
+                      : `已連線 ${backendVersion ?? ''}（待部署 active_config，暫顯示 v6-opt 預設）`}
                 </span>
               </div>
 
               {[
                 {
-                  title: '定價、Chainlink 5s 滯後對齊與防倒拖 HAR-RV（v8）',
+                  title: '定價模型、同座標 TWAP60 與波動率',
                   items: [
-                    ['開盤價 K（無縫升級）', '本地 5s 滯後 TWAP60 [t-64..t-5]，官方 priceToBeat 公佈後自動無縫切換'],
-                    ['Chainlink 基差校準', '慢速 EMA (0.85/0.15) ＋ $2.50 死區（不減單窗口 raw_off 雜訊）'],
-                    ['Student-t 肥尾修正', 'ν = 5.0 · IQR 75 分位匹配（零尖峰高估，>75% 嚴格保守）'],
-                    ['防倒拖 HAR-RV 波動率', 'max(HAR, 10m short_var, fast 5s) · 活躍突破絕唔被靜市基線拉低'],
-                    ['預言機安全墊下限', '鎖定官方 K 後 $4.5 / 2.0 bps（未鎖定前 2.5 bps）'],
-                    ['現貨合成與波動驟升保護', '70/30 去基差 BN/CB · VOL_SHOCK > 2.2× 暫停開倉'],
+                    [
+                      '開盤基準價 K',
+                      '同座標 CEX 本地 TWAP60 [t-59..t]（免除 Chainlink 座標基差偏移）',
+                    ],
+                    [
+                      'Student-t 肥尾修正',
+                      `ν = ${cfg.student_t_df.toFixed(1)} · ${cfg.student_t_scale_mode === 'iqr' ? 'IQR 75 分位匹配' : '方差匹配（v6 核心）'}`,
+                    ],
+                    [
+                      '波動率估算模式',
+                      cfg.har_rv_floor
+                        ? '防倒拖 HAR-RV 下限（max(HAR, 10m, fast)）'
+                        : 'v6 短期即時波動率（不強制 HAR 下限）',
+                    ],
+                    [
+                      '預言機安全墊下限',
+                      `$${cfg.oracle_noise_usd.toFixed(1)} / ${cfg.oracle_noise_bps.toFixed(1)} bps`,
+                    ],
+                    [
+                      '現貨合成與波動驟升保護',
+                      `70/30 去基差 BN/CB · VOL_SHOCK > ${cfg.vol_shock_ratio_max.toFixed(1)}× 暫停開倉`,
+                    ],
+                    [
+                      '市場先驗收縮 α',
+                      `${cfg.market_prior_alpha.toFixed(2)} × 模型 + ${(1 - cfg.market_prior_alpha).toFixed(2)} × 盤口中價`,
+                    ],
                   ],
                 },
                 {
-                  title: '進場過濾、ROI 門檻與等風險定倉（Risk-Parity）',
+                  title: '進場過濾、邊際門檻與等風險定倉（Risk-Parity）',
                   items: [
-                    ['Late-Window 與高價保護', 'T ∈ [16s, 70s]（≤15s 禁倉；≥$0.82 須 T ≤ 60s，避開 75–90s 假突破）'],
-                    ['目標價格區間', '$0.55 – $0.94（訊號與延遲成交雙重鎖定）'],
-                    ['2s 急跌與背離防接飛刀', 'MAX_ASK_DROP_2S = 4¢ · |p_cal − mid| > 15% 跳過'],
-                    ['市場先驗收縮 α', '0.55 × 模型 + 0.45 × 盤口中價（spread ≤ 0.12）'],
-                    ['邊際與 ROI 門檻', 'EV / best_ask ≥ 4.5%（且 <$0.65 ≥ 4.5%、≥$0.65 ≥ 3.0%）'],
-                    ['等風險曝險上限', '0.15×f* · 核心 1.25% / 價值 1.00% / ≥$0.80 壓至 1.00%'],
+                    [
+                      'Late-Window 與高價保護',
+                      `T ∈ [${Math.round(cfg.window_min_secs)}s, ${Math.round(cfg.window_max_secs)}s]（≤15s 禁倉；≥$0.82 須 T ≤ ${Math.round(cfg.high_price_max_secs)}s）`,
+                    ],
+                    [
+                      '目標價格區間',
+                      `$${cfg.price_min.toFixed(2)} – $${cfg.price_max.toFixed(2)}（訊號與延遲成交雙重鎖定）`,
+                    ],
+                    [
+                      '2s 急跌與背離防接飛刀',
+                      `MAX_ASK_DROP_2S = ${(cfg.max_ask_drop_2s * 100).toFixed(0)}¢ · |p_cal − mid| > ${(cfg.max_model_market_divergence * 100).toFixed(0)}% 跳過`,
+                    ],
+                    [
+                      '邊際與 ROI 門檻',
+                      `核心 EV ≥ ${(cfg.base_edge * 100).toFixed(1)}% · <$0.65 ≥ ${(cfg.value_min_edge * 100).toFixed(1)}% · ROI ${cfg.min_roi_pct > 0 ? `≥ ${(cfg.min_roi_pct * 100).toFixed(1)}%` : '關閉（v6）'}`,
+                    ],
+                    [
+                      '等風險曝險上限',
+                      `${cfg.kelly_multiplier.toFixed(2)}×f* · 核心 ${(cfg.max_exposure_pct * 100).toFixed(2)}% / <$0.70 ${(cfg.max_value_exposure_pct * 100).toFixed(2)}% / ≥$0.80 ${(cfg.max_high_price_exposure_pct * 100).toFixed(2)}%`,
+                    ],
+                    [
+                      'Taker 雙向滑點防線',
+                      `延遲後禁向下插針 >${(cfg.max_adverse_fill_drop * 100).toFixed(0)}¢ · 禁向上追高 >${(cfg.max_adverse_fill_slippage * 100).toFixed(0)}¢`,
+                    ],
                   ],
                 },
                 {
-                  title: '雙軌撮合（Taker 反追高 + 加固 Maker）、護欄與帳本紀元',
+                  title: '三段式延遲、加固 Maker、護欄與帳本紀元',
                   items: [
-                    ['Taker 雙向滑點防線', '150–250ms 後禁向下插針 >3¢、禁向上追高 >2¢，且鎖死收縮上限'],
-                    ['加固 Post-Only Maker', '0%費＋20%返佣 · 限 T≤50s、p≥68%、≥5.5¢折讓 ＋ CEX 領先撤單'],
-                    ['歸因基準修正', '3s / 10s Markout 兼顧飛行期跌幅，防止漏判毒流'],
-                    ['Bandit 獎懲與贏單保護', '逆向 -0.20 / 潔淨勝單 +0.10 · WIN_WITH_ADVERSE 不扣分'],
-                    ['Hard Watchdog（持久化）', '當日峰值回撤 ≥ 3.5% 或連虧 ≥ 4 輪（跨重啟保留）'],
-                    ['帳本重置紀元', backendEpoch ? `LEDGER_EPOCH = ${backendEpoch}` : 'LEDGER_EPOCH = v8-20261226（自動封存 v7 庫）'],
+                    [
+                      '三段式執行延遲模擬',
+                      `簽 ${cfg.sign_latency_min_ms}–${cfg.sign_latency_max_ms}ms ＋ 送/RTT ＋ 排 ${cfg.queue_latency_min_ms}–${cfg.queue_latency_max_ms}ms（總計 ${cfg.latency_min_ms}–${cfg.latency_max_ms}ms）`,
+                    ],
+                    [
+                      '長尾尖峰與 CLOB 探針',
+                      `${(cfg.tail_spike_prob * 100).toFixed(0)}% 機率 +${cfg.tail_spike_min_ms}–${cfg.tail_spike_max_ms}ms · GET /time 探針 ${cfg.clob_rtt_probe_enabled ? '啟用' : '關閉'}`,
+                    ],
+                    [
+                      '加固 Post-Only Maker',
+                      `0%費＋${(cfg.maker_rebate_rate * 100).toFixed(0)}%返佣 · T≤${Math.round(cfg.maker_max_secs)}s、p≥${(cfg.maker_min_p_true * 100).toFixed(0)}%、≥${(cfg.maker_min_margin * 100).toFixed(1)}¢折讓、上限 $${cfg.maker_price_max.toFixed(2)}`,
+                    ],
+                    [
+                      'Bandit 獎懲與歸因',
+                      '3s/10s Markout · 逆向 -0.20 / 潔淨勝單 +0.10 · WIN_WITH_ADVERSE 不扣分',
+                    ],
+                    [
+                      'Hard Watchdog（持久化）',
+                      `當日峰值回撤 ≥ ${(cfg.watchdog_max_daily_drawdown_pct * 100).toFixed(1)}% 或連虧 ≥ ${cfg.watchdog_max_consec_losses} 輪（跨重啟保留）`,
+                    ],
+                    [
+                      '帳本重置紀元',
+                      `LEDGER_EPOCH = ${backendEpoch ?? 'v6-opt-20261228'}`,
+                    ],
                   ],
                 },
               ].map((group) => (
