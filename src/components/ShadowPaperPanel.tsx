@@ -476,7 +476,7 @@ export function ShadowPaperPanel({
             方案 B：對照帳本
           </span>
           <span className="rounded-full border border-[#14B8A6]/25 bg-[#14B8A6]/[0.1] px-2.5 py-0.5 text-[11.5px] font-medium text-[#0D9488] dark:text-[#2DD4BF]">
-            Maker：Post-Only 加固掛單（T≤{Math.round(data?.active_config?.maker_max_secs ?? 50)}s · ≥{((data?.active_config?.maker_min_margin ?? 0.065) * 100).toFixed(1)}¢折讓 · 上限 ${(data?.active_config?.maker_price_max ?? 0.76).toFixed(2)}）
+            Maker：Post-Only 加固掛單（T≤{Math.round(data?.active_config?.maker_max_secs ?? 40)}s · ≥{((data?.active_config?.maker_min_margin ?? 0.05) * 100).toFixed(1)}¢折讓 · ${(data?.active_config?.maker_price_min ?? 0.72).toFixed(2)}–${(data?.active_config?.maker_price_max ?? 0.80).toFixed(2)}）
           </span>
           <span className="rounded-full border border-amber-500/20 bg-amber-500/[0.1] px-2.5 py-0.5 text-[11.5px] text-amber-700 dark:text-amber-300">
             純探針：僅訊號被攔截時記錄
@@ -484,18 +484,22 @@ export function ShadowPaperPanel({
           {data?.strategy_version && (
             <span
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                data.strategy_version.includes('v8')
+                data.strategy_version.includes('twap5') || data.strategy_version.includes('mhvol') || data.strategy_version.includes('v8')
                   ? 'bg-[#10B981]/[0.14] text-[#059669] ring-1 ring-[#10B981]/25 dark:text-[#34D399]'
                   : 'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300'
               }`}
             >
-              {data.strategy_version.includes('v8')
-                ? `後端已升至 v8 驗證優勢版${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
-                : data.strategy_version.includes('v7')
-                  ? '後端運行 v7（待升 v8）'
-                  : data.strategy_version.includes('v6')
-                    ? '後端運行 v6（待升 v8）'
-                    : `後端舊版 (${data.strategy_version})`}
+              {data.strategy_version.includes('twap5')
+                ? `後端已升至 v8-twap5 鎖定優化版${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                : data.strategy_version.includes('mhvol')
+                  ? `後端運行 v8-mhvol（可升 twap5）${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                  : data.strategy_version.includes('v8')
+                    ? `後端運行 v8${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                    : data.strategy_version.includes('v7')
+                      ? '後端運行 v7（待升 v8）'
+                      : data.strategy_version.includes('v6')
+                        ? '後端運行 v6（待升 v8）'
+                        : `後端舊版 (${data.strategy_version})`}
             </span>
           )}
         </div>
@@ -1172,10 +1176,11 @@ export function ShadowPaperPanel({
 
           {/* Post-Only Maker Shadow Ledger Recent Trades */}
           {(() => {
-            const makerMaxSecs = Math.round(data.active_config?.maker_max_secs ?? 50);
-            const makerMinP = Math.round((data.active_config?.maker_min_p_true ?? 0.68) * 100);
-            const makerMarginCents = ((data.active_config?.maker_min_margin ?? 0.065) * 100).toFixed(1);
-            const makerPriceMax = (data.active_config?.maker_price_max ?? 0.76).toFixed(2);
+            const makerMaxSecs = Math.round(data.active_config?.maker_max_secs ?? 40);
+            const makerMinP = Math.round((data.active_config?.maker_min_p_true ?? 0.76) * 100);
+            const makerMarginCents = ((data.active_config?.maker_min_margin ?? 0.05) * 100).toFixed(1);
+            const makerPriceMin = (data.active_config?.maker_price_min ?? 0.72).toFixed(2);
+            const makerPriceMax = (data.active_config?.maker_price_max ?? 0.8).toFixed(2);
             const makerRebatePct = Math.round((data.active_config?.maker_rebate_rate ?? 0.2) * 100);
             const makerRows = data.recent_maker_trades ?? [];
             return (
@@ -1186,7 +1191,7 @@ export function ShadowPaperPanel({
                   Maker（Post-Only 掛單對照）近期模擬紀錄
                 </h2>
                 <p className="mt-0.5 text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                  獨立讀取 /paper.json 嘅 recent_maker_trades（0% 費＋{makerRebatePct}% 返佣，限 T≤{makerMaxSecs}s、p≥{makerMinP}%、≥{makerMarginCents}¢ 折讓、上限 ${makerPriceMax} 並嚴格跌穿先成交，唔會混入主帳本）。
+                  獨立讀取 /paper.json 嘅 recent_maker_trades（0% 費＋{makerRebatePct}% 返佣，限 T≤{makerMaxSecs}s、p≥{makerMinP}%、≥{makerMarginCents}¢ 折讓、區間 ${makerPriceMin}–${makerPriceMax} 並嚴格跌穿先成交，唔會混入主帳本）。
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">

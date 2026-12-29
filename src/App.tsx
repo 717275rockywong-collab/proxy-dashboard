@@ -63,35 +63,37 @@ const TAB_TITLES: Record<NavTabId, string> = {
   tools: 'Platt 離線校準',
 };
 
-// Fallback parameters matching current v6-opt-20261228 defaults when backend is offline
+// Fallback parameters matching current v8-twap5 defaults when backend is offline
 const DEFAULT_ACTIVE_CONFIG: ActiveConfigSummary = {
   window_min_secs: 16,
-  window_max_secs: 90,
+  window_max_secs: 60,
   price_min: 0.65,
   price_max: 0.85,
-  high_price_max_secs: 50,
+  high_price_max_secs: 45,
   student_t_df: 5.0,
-  student_t_scale_mode: 'variance',
+  student_t_scale_mode: 'iqr',
   har_rv_floor: false,
-  oracle_noise_usd: 4.5,
-  oracle_noise_bps: 2.0,
-  base_edge: 0.03,
+  oracle_noise_usd: 2.2,
+  oracle_noise_bps: 0.5,
+  base_edge: 0.025,
+  pre_twap_min_edge: 0.05,
   value_min_edge: 0.045,
   min_roi_pct: 0.0,
-  market_prior_alpha: 0.55,
+  market_prior_alpha: 0.6,
   max_model_market_divergence: 0.15,
   max_ask_drop_2s: 0.04,
   max_adverse_fill_drop: 0.03,
-  max_adverse_fill_slippage: 0.05,
+  max_adverse_fill_slippage: 0.04,
   vol_shock_ratio_max: 2.2,
   kelly_multiplier: 0.15,
   max_exposure_pct: 0.0125,
   max_value_exposure_pct: 0.01,
   max_high_price_exposure_pct: 0.008,
-  maker_min_margin: 0.065,
-  maker_max_secs: 50,
-  maker_min_p_true: 0.68,
-  maker_price_max: 0.76,
+  maker_min_margin: 0.05,
+  maker_max_secs: 40,
+  maker_min_p_true: 0.76,
+  maker_price_min: 0.72,
+  maker_price_max: 0.8,
   maker_rebate_rate: 0.2,
   latency_min_ms: 150,
   latency_max_ms: 650,
@@ -802,16 +804,18 @@ export function App() {
                             }
                           >
                             {!backendVersion
-                              ? 'v6-opt 基準'
-                              : isBackendV6Opt
-                                ? 'v6-opt 優化版'
-                                : isBackendV8
-                                  ? 'v8 驗證優勢版'
-                                  : isBackendV7
-                                    ? 'v7'
-                                    : isBackendV6
-                                      ? 'v6'
-                                      : backendVersion}
+                              ? 'v8-twap5 基準'
+                              : backendVersion.includes('twap5')
+                                ? 'v8-twap5 鎖定優化版'
+                                : isBackendV6Opt
+                                  ? 'v6-opt 優化版'
+                                  : isBackendV8
+                                    ? 'v8 驗證優勢版'
+                                    : isBackendV7
+                                      ? 'v7'
+                                      : isBackendV6
+                                        ? 'v6'
+                                        : backendVersion}
                           </span>
                           <span className="rounded-md border border-slate-900/[0.06] bg-slate-900/[0.04] px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]">
                             唯讀影子
@@ -1843,11 +1847,13 @@ export function App() {
 
               {[
                 {
-                  title: '定價模型、同座標 TWAP60 與波動率',
+                  title: '定價模型、對齊 +5s TWAP60 與波動率',
                   items: [
                     [
                       '開盤基準價 K',
-                      '同座標 CEX 本地 TWAP60 [t-59..t]（免除 Chainlink 座標基差偏移）',
+                      backendVersion?.includes('twap5')
+                        ? '50/50 Binance USDT+USDC 本地 TWAP60 [t-64..t-5]（對齊 Chainlink +5s 延遲）'
+                        : '同座標 CEX 本地 TWAP60（免除 Chainlink 座標基差偏移）',
                     ],
                     [
                       'Student-t 肥尾修正',
@@ -1857,7 +1863,7 @@ export function App() {
                       '波動率估算模式',
                       cfg.har_rv_floor
                         ? '防倒拖 HAR-RV 下限（max(HAR, 10m, fast)）'
-                        : 'v6 短期即時波動率（不強制 HAR 下限）',
+                        : '無偏多週期 15s/60s 波動率（突破時觸發快防線）',
                     ],
                     [
                       '預言機安全墊下限',
@@ -1865,7 +1871,7 @@ export function App() {
                     ],
                     [
                       '現貨合成與波動驟升保護',
-                      `70/30 去基差 BN/CB · VOL_SHOCK > ${cfg.vol_shock_ratio_max.toFixed(1)}× 暫停開倉`,
+                      `${backendVersion?.includes('twap5') ? '50/50 BN USDT+USDC 慢基差' : '70/30 去基差 BN/CB'} · VOL_SHOCK > ${cfg.vol_shock_ratio_max.toFixed(1)}× 暫停開倉`,
                     ],
                     [
                       '市場先驗收縮 α',
@@ -1885,12 +1891,12 @@ export function App() {
                       `$${cfg.price_min.toFixed(2)} – $${cfg.price_max.toFixed(2)}（訊號與延遲成交雙重鎖定）`,
                     ],
                     [
-                      '2s 急跌與背離防接飛刀',
-                      `MAX_ASK_DROP_2S = ${(cfg.max_ask_drop_2s * 100).toFixed(0)}¢ · |p_cal − mid| > ${(cfg.max_model_market_divergence * 100).toFixed(0)}% 跳過`,
+                      '防接飛刀與 CEX 反轉保護',
+                      `2s 跌 >${(cfg.max_ask_drop_2s * 100).toFixed(0)}¢ · 5s/15s CEX 逆轉攔截 · |p_cal − mid| > ${(cfg.max_model_market_divergence * 100).toFixed(0)}% 跳過`,
                     ],
                     [
                       '邊際與 ROI 門檻',
-                      `核心 EV ≥ ${(cfg.base_edge * 100).toFixed(1)}% · <$0.65 ≥ ${(cfg.value_min_edge * 100).toFixed(1)}% · ROI ${cfg.min_roi_pct > 0 ? `≥ ${(cfg.min_roi_pct * 100).toFixed(1)}%` : '關閉（v6）'}`,
+                      `≤60s EV ≥ ${(cfg.base_edge * 100).toFixed(1)}%${cfg.pre_twap_min_edge != null ? ` · >60s ≥ ${(cfg.pre_twap_min_edge * 100).toFixed(1)}%` : ''} · <$0.65 ≥ ${(cfg.value_min_edge * 100).toFixed(1)}% · ROI ${cfg.min_roi_pct > 0 ? `≥ ${(cfg.min_roi_pct * 100).toFixed(1)}%` : '關閉'}`,
                     ],
                     [
                       '等風險曝險上限',
@@ -1915,7 +1921,7 @@ export function App() {
                     ],
                     [
                       '加固 Post-Only Maker',
-                      `0%費＋${(cfg.maker_rebate_rate * 100).toFixed(0)}%返佣 · T≤${Math.round(cfg.maker_max_secs)}s、p≥${(cfg.maker_min_p_true * 100).toFixed(0)}%、≥${(cfg.maker_min_margin * 100).toFixed(1)}¢折讓、上限 $${cfg.maker_price_max.toFixed(2)}`,
+                      `0%費＋${(cfg.maker_rebate_rate * 100).toFixed(0)}%返佣 · T≤${Math.round(cfg.maker_max_secs)}s、p≥${(cfg.maker_min_p_true * 100).toFixed(0)}%、≥${(cfg.maker_min_margin * 100).toFixed(1)}¢折讓、$${(cfg.maker_price_min ?? cfg.price_min).toFixed(2)}–$${cfg.maker_price_max.toFixed(2)}`,
                     ],
                     [
                       'Bandit 獎懲與歸因',

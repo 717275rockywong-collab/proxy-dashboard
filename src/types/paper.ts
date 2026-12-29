@@ -142,6 +142,7 @@ export interface ActiveConfigSummary {
   oracle_noise_usd: number;
   oracle_noise_bps: number;
   base_edge: number;
+  pre_twap_min_edge?: number;
   value_min_edge: number;
   min_roi_pct: number;
   market_prior_alpha: number;
@@ -157,6 +158,7 @@ export interface ActiveConfigSummary {
   maker_min_margin: number;
   maker_max_secs: number;
   maker_min_p_true: number;
+  maker_price_min?: number;
   maker_price_max: number;
   maker_rebate_rate: number;
   latency_min_ms: number;
