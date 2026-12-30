@@ -56,44 +56,46 @@ const BUCKET_STATE_LABELS: Record<BucketState, string> = {
 };
 
 const TAB_TITLES: Record<NavTabId, string> = {
-  dashboard: 'BTC 5m 影子交易',
+  dashboard: '5m 影子交易',
   connections: '影子帳本 (/paper)',
   proxies: '狀態桶（方案 C 分類）',
   config: '風控參數與 Discord 通知',
   tools: 'Platt 離線校準',
 };
 
-// Fallback parameters matching current v8-twap5 defaults when backend is offline
+// Fallback parameters matching current v9-eth5m defaults when backend is offline
 const DEFAULT_ACTIVE_CONFIG: ActiveConfigSummary = {
-  window_min_secs: 16,
-  window_max_secs: 60,
-  price_min: 0.65,
-  price_max: 0.85,
+  market_asset: 'eth',
+  taker_fee_rate: 0.01,
+  window_min_secs: 26,
+  window_max_secs: 200,
+  price_min: 0.3,
+  price_max: 0.75,
   high_price_max_secs: 45,
   student_t_df: 5.0,
   student_t_scale_mode: 'iqr',
   har_rv_floor: false,
-  oracle_noise_usd: 2.2,
-  oracle_noise_bps: 0.5,
-  base_edge: 0.025,
-  pre_twap_min_edge: 0.05,
-  value_min_edge: 0.045,
+  oracle_noise_usd: 0.08,
+  oracle_noise_bps: 0.8,
+  base_edge: 0.04,
+  pre_twap_min_edge: 0.04,
+  value_min_edge: 0.04,
   min_roi_pct: 0.0,
-  market_prior_alpha: 0.6,
-  max_model_market_divergence: 0.15,
+  market_prior_alpha: 0.45,
+  max_model_market_divergence: 0.25,
   max_ask_drop_2s: 0.04,
   max_adverse_fill_drop: 0.03,
   max_adverse_fill_slippage: 0.04,
   vol_shock_ratio_max: 2.2,
   kelly_multiplier: 0.15,
-  max_exposure_pct: 0.0125,
-  max_value_exposure_pct: 0.01,
-  max_high_price_exposure_pct: 0.008,
-  maker_min_margin: 0.05,
-  maker_max_secs: 40,
-  maker_min_p_true: 0.76,
-  maker_price_min: 0.72,
-  maker_price_max: 0.8,
+  max_exposure_pct: 0.008,
+  max_value_exposure_pct: 0.008,
+  max_high_price_exposure_pct: 0.006,
+  maker_min_margin: 0.055,
+  maker_max_secs: 180,
+  maker_min_p_true: 0.55,
+  maker_price_min: 0.3,
+  maker_price_max: 0.75,
   maker_rebate_rate: 0.2,
   latency_min_ms: 150,
   latency_max_ms: 650,
@@ -452,10 +454,23 @@ export function App() {
   const backendEpoch = liveData?.ledger_epoch ?? null;
   const hasLiveConfig = Boolean(liveData?.active_config);
   const cfg = liveData?.active_config ?? DEFAULT_ACTIVE_CONFIG;
+  const isBackendV9 = Boolean(backendVersion?.includes('v9'));
   const isBackendV6Opt = Boolean(backendVersion?.includes('v6opt'));
   const isBackendV8 = Boolean(backendVersion?.includes('v8'));
   const isBackendV7 = Boolean(backendVersion?.includes('v7'));
   const isBackendV6 = Boolean(backendVersion?.includes('v6'));
+  const activeAssetUpper = (
+    liveData?.active_config?.market_asset ??
+    (liveData?.active_window?.window_id?.startsWith('btc-')
+      ? 'btc'
+      : liveData?.active_window?.window_id?.startsWith('eth-')
+        ? 'eth'
+        : isBackendV8 || isBackendV7 || isBackendV6
+          ? 'btc'
+          : 'eth')
+  ).toUpperCase();
+  const activeFeeRate =
+    liveData?.active_config?.taker_fee_rate ?? (activeAssetUpper === 'BTC' ? 0.05 : 0.01);
   const evalReason = liveData?.last_eval?.status_reason ?? '';
   const activeGuardAlert = evalReason.startsWith('VOL_SHOCK_PAUSE')
     ? { label: '波動驟升暫停', detail: evalReason, tone: 'rose' as const }
@@ -784,38 +799,42 @@ export function App() {
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <h2 className="truncate text-[20px] font-bold leading-tight tracking-[-0.02em] text-slate-900 dark:text-white sm:text-[22px]">
-                            BTC-UpDown-5m
+                            {activeAssetUpper}-UpDown-5m
                           </h2>
                           <span className="rounded-md border border-[#3B82F6]/25 bg-[#3B82F6]/[0.12] px-2 py-0.5 text-[11px] font-semibold text-[#2563EB] dark:border-[#3B82F6]/30 dark:bg-[#3B82F6]/[0.18] dark:text-[#60A5FA]">
-                            方案 C 主帳本
+                            方案 C 主帳本 · Fee {(activeFeeRate * 100).toFixed(0)}%
                           </span>
                           <span
                             className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
                               !backendVersion
                                 ? 'border-slate-900/[0.06] bg-slate-900/[0.04] text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]'
-                                : isBackendV6Opt || isBackendV8
+                                : backendVersion.includes('v10') || isBackendV9 || isBackendV6Opt || isBackendV8
                                   ? 'border-[#10B981]/25 bg-[#10B981]/[0.12] text-[#059669] dark:text-[#34D399]'
                                   : 'border-amber-500/25 bg-amber-500/[0.12] text-amber-700 dark:text-amber-300'
                             }`}
                             title={
                               backendVersion
                                 ? `${backendVersion}${backendEpoch ? ` (${backendEpoch})` : ''}`
-                                : '尚未連線後端（顯示 v6-opt 基準）'
+                                : '尚未連線後端（顯示 v10-perp 基準）'
                             }
                           >
                             {!backendVersion
-                              ? 'v8-twap5 基準'
-                              : backendVersion.includes('twap5')
-                                ? 'v8-twap5 鎖定優化版'
-                                : isBackendV6Opt
-                                  ? 'v6-opt 優化版'
-                                  : isBackendV8
-                                    ? 'v8 驗證優勢版'
-                                    : isBackendV7
-                                      ? 'v7'
-                                      : isBackendV6
-                                        ? 'v6'
-                                        : backendVersion}
+                              ? 'v10-perp 基準'
+                              : backendVersion.includes('v10')
+                                ? 'v10-perp 雙邊護欄版'
+                                : isBackendV9
+                                  ? 'v9-eth5m（可升 v10）'
+                                : backendVersion.includes('twap5')
+                                  ? 'v8-twap5（可升 v9）'
+                                  : isBackendV6Opt
+                                    ? 'v6-opt 優化版'
+                                    : isBackendV8
+                                      ? 'v8'
+                                      : isBackendV7
+                                        ? 'v7'
+                                        : isBackendV6
+                                          ? 'v6'
+                                          : backendVersion}
                           </span>
                           <span className="rounded-md border border-slate-900/[0.06] bg-slate-900/[0.04] px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]">
                             唯讀影子
@@ -868,7 +887,7 @@ export function App() {
                       </div>
                       <div className="hidden flex-col gap-0.5 sm:flex">
                         <span className="text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
-                          BTC 現貨 S_t
+                          {activeAssetUpper} 現貨 S_t
                         </span>
                         <span className="tabular-nums text-[14px] font-semibold text-[#14B8A6] dark:text-[#2DD4BF]">
                           {spotPrice != null
@@ -1522,7 +1541,7 @@ export function App() {
                   <div className="flex flex-wrap items-center justify-between gap-3 px-6">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-[15px] font-semibold text-slate-900 dark:text-white">
-                        BTC 5m 模型勝率趨勢（
+                        {activeAssetUpper} 5m 模型勝率趨勢（
                         {cfg.student_t_scale_mode === 'iqr' ? 'IQR 對齊' : '方差對齊'} Student-t ·{' '}
                         {cfg.har_rv_floor ? 'HAR-RV' : '短窗波動'} · TWAP60）
                       </h2>
@@ -1824,7 +1843,7 @@ export function App() {
                 <span>
                   以下參數對應{' '}
                   <strong className="font-semibold text-slate-900 dark:text-white">
-                    方案 C（主帳本 · {backendVersion ?? 'plan-c-v8-v6opt'}）
+                    方案 C（{activeAssetUpper} 5m · Fee {(activeFeeRate * 100).toFixed(0)}% · {backendVersion ?? 'plan-c-v9-eth5m'}）
                   </strong>
                   ；方案 B 為無軟封禁對照、Maker 為加固 Post-Only 掛單對照。
                 </span>
@@ -1838,10 +1857,10 @@ export function App() {
                   }`}
                 >
                   {!liveData
-                    ? '未連線（顯示 v6-opt 預設）'
+                    ? '未連線（顯示 v9-eth5m 預設）'
                     : hasLiveConfig
                       ? `已即時同步 active_config · ${backendEpoch ?? 'live'}`
-                      : `已連線 ${backendVersion ?? ''}（待部署 active_config，暫顯示 v6-opt 預設）`}
+                      : `已連線 ${backendVersion ?? ''}（待部署 active_config，暫顯示預設）`}
                 </span>
               </div>
 
@@ -1850,9 +1869,13 @@ export function App() {
                   title: '定價模型、對齊 +5s TWAP60 與波動率',
                   items: [
                     [
+                      '目標市場與動態費率',
+                      `${activeAssetUpper}-UpDown-5m · Taker 費率 ${(activeFeeRate * 100).toFixed(2)}% × p(1−p)（ETH 5m 費率比 BTC 低 5 倍）`,
+                    ],
+                    [
                       '開盤基準價 K',
-                      backendVersion?.includes('twap5')
-                        ? '50/50 Binance USDT+USDC 本地 TWAP60 [t-64..t-5]（對齊 Chainlink +5s 延遲）'
+                      isBackendV9 || backendVersion?.includes('twap5')
+                        ? `50/50 Binance ${activeAssetUpper}USDT+${activeAssetUpper}USDC 本地 TWAP60 [t-64..t-5]（對齊 Chainlink +5s）`
                         : '同座標 CEX 本地 TWAP60（免除 Chainlink 座標基差偏移）',
                     ],
                     [
@@ -1867,11 +1890,11 @@ export function App() {
                     ],
                     [
                       '預言機安全墊下限',
-                      `$${cfg.oracle_noise_usd.toFixed(1)} / ${cfg.oracle_noise_bps.toFixed(1)} bps`,
+                      `$${cfg.oracle_noise_usd.toFixed(2)} / ${cfg.oracle_noise_bps.toFixed(1)} bps`,
                     ],
                     [
                       '現貨合成與波動驟升保護',
-                      `${backendVersion?.includes('twap5') ? '50/50 BN USDT+USDC 慢基差' : '70/30 去基差 BN/CB'} · VOL_SHOCK > ${cfg.vol_shock_ratio_max.toFixed(1)}× 暫停開倉`,
+                      `${isBackendV9 || backendVersion?.includes('twap5') ? '50/50 BN USDT+USDC 慢基差' : '70/30 去基差 BN/CB'} · VOL_SHOCK > ${cfg.vol_shock_ratio_max.toFixed(1)}× 暫停開倉`,
                     ],
                     [
                       '市場先驗收縮 α',

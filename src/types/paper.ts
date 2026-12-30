@@ -131,6 +131,8 @@ export interface ExecutionLatencyTelemetry {
 }
 
 export interface ActiveConfigSummary {
+  market_asset?: string;
+  taker_fee_rate?: number;
   window_min_secs: number;
   window_max_secs: number;
   price_min: number;
@@ -161,6 +163,9 @@ export interface ActiveConfigSummary {
   maker_price_min?: number;
   maker_price_max: number;
   maker_rebate_rate: number;
+  maker_min_spread?: number;
+  maker_two_sided?: boolean;
+  perp_guard_enabled?: boolean;
   latency_min_ms: number;
   latency_max_ms: number;
   sign_latency_min_ms: number;

@@ -484,22 +484,26 @@ export function ShadowPaperPanel({
           {data?.strategy_version && (
             <span
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                data.strategy_version.includes('twap5') || data.strategy_version.includes('mhvol') || data.strategy_version.includes('v8')
+                data.strategy_version.includes('v10') || data.strategy_version.includes('v9') || data.strategy_version.includes('twap5') || data.strategy_version.includes('mhvol') || data.strategy_version.includes('v8')
                   ? 'bg-[#10B981]/[0.14] text-[#059669] ring-1 ring-[#10B981]/25 dark:text-[#34D399]'
                   : 'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300'
               }`}
             >
-              {data.strategy_version.includes('twap5')
-                ? `後端已升至 v8-twap5 鎖定優化版${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
-                : data.strategy_version.includes('mhvol')
-                  ? `後端運行 v8-mhvol（可升 twap5）${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
-                  : data.strategy_version.includes('v8')
-                    ? `後端運行 v8${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
-                    : data.strategy_version.includes('v7')
-                      ? '後端運行 v7（待升 v8）'
-                      : data.strategy_version.includes('v6')
-                        ? '後端運行 v6（待升 v8）'
-                        : `後端舊版 (${data.strategy_version})`}
+              {data.strategy_version.includes('v10')
+                ? `後端已升至 v10-perp (${(data.active_config?.market_asset ?? 'eth').toUpperCase()} 5m · Perp護欄 + 雙邊≥${Math.round((data.active_config?.maker_min_spread ?? 0.03) * 100)}¢ Maker)${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                : data.strategy_version.includes('v9')
+                  ? `後端運行 v9-eth5m（可升 v10-perp）${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                  : data.strategy_version.includes('twap5')
+                  ? `後端運行 v8-twap5（可升 v9-eth5m）${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                  : data.strategy_version.includes('mhvol')
+                    ? `後端運行 v8-mhvol（可升 v9-eth5m）${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                    : data.strategy_version.includes('v8')
+                      ? `後端運行 v8${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                      : data.strategy_version.includes('v7')
+                        ? '後端運行 v7（待升 v9）'
+                        : data.strategy_version.includes('v6')
+                          ? '後端運行 v6（待升 v9）'
+                          : `後端舊版 (${data.strategy_version})`}
             </span>
           )}
         </div>
@@ -554,14 +558,16 @@ export function ShadowPaperPanel({
           {/* Live Status Strip */}
           <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
             <div className="bento-card p-4">
-              <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">BTC/USD 中價</div>
+              <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
+                {(data.active_config?.market_asset ?? (data.active_window?.window_id?.startsWith('eth-') ? 'eth' : 'btc')).toUpperCase()}/USD 中價
+              </div>
               <div className="tabular-nums mt-1 text-[22px] font-bold text-slate-900 dark:text-white">
                 ${data.spot_mid && data.spot_mid > 0 ? data.spot_mid.toFixed(2) : '--'}
               </div>
               <div className="tabular-nums mt-0.5 text-[11px] text-slate-500 dark:text-[#8B92A5]">
                 價差 ${(data.spot_spread ?? 0).toFixed(2)}
                 {typeof data.basis_bn_cb === 'number'
-                  ? ` · BN-CB ${data.basis_bn_cb >= 0 ? '+' : ''}${data.basis_bn_cb.toFixed(1)}`
+                  ? ` · BN-CB ${data.basis_bn_cb >= 0 ? '+' : ''}${data.basis_bn_cb.toFixed(2)}`
                   : ''}
               </div>
             </div>
