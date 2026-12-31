@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bell,
@@ -14,6 +14,12 @@ import {
 } from 'lucide-react';
 import { ToggleSwitch } from './ToggleSwitch';
 import type { NotificationTelemetry } from '../types/paper';
+import {
+  getOriginKey,
+  getSavedAdminTokenForBase,
+  isAllowedBackendUrl,
+  saveAdminTokenForBase,
+} from '../utils/auth';
 
 interface DiscordSettingsPanelProps {
   apiBase: string;
@@ -33,15 +39,7 @@ const SUMMARY_OPTIONS: Array<{ mins: number; label: string }> = [
 ];
 
 const DISCORD_WEBHOOK_RE =
-  /^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api(?:\/v10)?\/webhooks\/\d{10,}\/[A-Za-z0-9._-]{20,}(?:\?.*)?$/i;
-
-function getSavedAdminToken(): string {
-  try {
-    return window.localStorage.getItem('shadow_admin_token') || '';
-  } catch {
-    return '';
-  }
-}
+  /^https:\/\/(?:(?:canary|ptb)\.discord\.com|discord(?:app)?\.com)\/api(?:\/v10)?\/webhooks\/\d{10,}\/[A-Za-z0-9._-]{20,}(?:\?.*)?$/i;
 
 export function DiscordSettingsPanel({
   apiBase,
@@ -54,14 +52,31 @@ export function DiscordSettingsPanel({
   const [webhookInput, setWebhookInput] = useState('');
   const [showWebhook, setShowWebhook] = useState(false);
 
-  const [adminToken, setAdminToken] = useState(getSavedAdminToken);
-  const [showAdminInput, setShowAdminInput] = useState(false);
+  const [adminToken, setAdminToken] = useState(() => getSavedAdminTokenForBase(apiBase));
+  const [showAdminInputOverride, setShowAdminInputOverride] = useState<boolean | null>(null);
+  const showAdminInput =
+    showAdminInputOverride ?? Boolean(notifications?.admin_token_required);
 
-  const [notifyFill, setNotifyFill] = useState(true);
-  const [notifySettle, setNotifySettle] = useState(true);
-  const [notifyAlert, setNotifyAlert] = useState(true);
-  const [summaryMins, setSummaryMins] = useState(240);
-  const [hydratedFromServer, setHydratedFromServer] = useState(false);
+  const [notifyFillDraft, setNotifyFillDraft] = useState<boolean | null>(null);
+  const [notifySettleDraft, setNotifySettleDraft] = useState<boolean | null>(null);
+  const [notifyAlertDraft, setNotifyAlertDraft] = useState<boolean | null>(null);
+  const [summaryMinsDraft, setSummaryMinsDraft] = useState<number | null>(null);
+
+  const notifyFill = notifyFillDraft ?? notifications?.notify_on_fill ?? true;
+  const notifySettle = notifySettleDraft ?? notifications?.notify_on_settle ?? true;
+  const notifyAlert = notifyAlertDraft ?? notifications?.notify_on_alert ?? true;
+  const summaryMins = summaryMinsDraft ?? notifications?.summary_interval_mins ?? 240;
+
+  const setNotifyFill = (v: boolean) => setNotifyFillDraft(v);
+  const setNotifySettle = (v: boolean) => setNotifySettleDraft(v);
+  const setNotifyAlert = (v: boolean) => setNotifyAlertDraft(v);
+  const setSummaryMins = (v: number) => setSummaryMinsDraft(v);
+  const setShowAdminInput = (v: boolean | ((prev: boolean) => boolean)) =>
+    setShowAdminInputOverride((prev) =>
+      typeof v === 'function'
+        ? v(prev ?? Boolean(notifications?.admin_token_required))
+        : v
+    );
 
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -71,23 +86,12 @@ export function DiscordSettingsPanel({
     text: string;
   } | null>(null);
 
+  const abortRef = useRef<AbortController | null>(null);
   useEffect(() => {
-    setBackendDraft(apiBase);
-  }, [apiBase]);
-
-  // Sync toggles once from live backend /paper.json (and whenever server notifications newly arrive)
-  useEffect(() => {
-    if (notifications && !hydratedFromServer) {
-      setNotifyFill(notifications.notify_on_fill);
-      setNotifySettle(notifications.notify_on_settle);
-      setNotifyAlert(notifications.notify_on_alert);
-      setSummaryMins(notifications.summary_interval_mins);
-      setHydratedFromServer(true);
-    }
-    if (notifications?.admin_token_required) {
-      setShowAdminInput(true);
-    }
-  }, [notifications, hydratedFromServer]);
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const cleanedBase = apiBase.trim().replace(/\/+$/, '');
   const trimmedWebhook = webhookInput.trim();
@@ -107,30 +111,50 @@ export function DiscordSettingsPanel({
 
   const persistAdminToken = (val: string) => {
     setAdminToken(val);
-    try {
-      if (val.trim()) {
-        window.localStorage.setItem('shadow_admin_token', val.trim());
-      } else {
-        window.localStorage.removeItem('shadow_admin_token');
-      }
-    } catch {
-      // Ignore storage access errors
-    }
+    saveAdminTokenForBase(cleanedBase, val);
   };
 
   const handleApplyBackendUrl = () => {
     const next = backendDraft.trim().replace(/\/+$/, '');
+    if (next && !isAllowedBackendUrl(next)) {
+      setFeedback({
+        kind: 'error',
+        text: '後端網址必須使用 https://（本機測試可允許 http://localhost 或 http://127.0.0.1）',
+      });
+      return;
+    }
+    const nextOrigin = getOriginKey(next);
+    const curOrigin = getOriginKey(cleanedBase);
+    if (nextOrigin !== curOrigin) {
+      setWebhookInput('');
+      setShowWebhook(false);
+      setAdminToken(getSavedAdminTokenForBase(next));
+      setNotifyFillDraft(null);
+      setNotifySettleDraft(null);
+      setNotifyAlertDraft(null);
+      setSummaryMinsDraft(null);
+    }
     onUpdateApiBase(next);
-    setHydratedFromServer(false);
     setFeedback({
       kind: 'success',
       text: next ? `已更新後端連線位址：${next}` : '已清除後端連線位址',
     });
   };
 
+  const startRequest = () => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    return ctrl;
+  };
+
   const handleSaveConfig = async () => {
     if (!cleanedBase) {
       setFeedback({ kind: 'error', text: '請先填寫並套用法蘭克福影子後端網址' });
+      return;
+    }
+    if (!isAllowedBackendUrl(cleanedBase)) {
+      setFeedback({ kind: 'error', text: '基於安全限制，拒絕向非 HTTPS 後端送出設定或 Token' });
       return;
     }
     if (webhookFormatInvalid) {
@@ -141,6 +165,7 @@ export function DiscordSettingsPanel({
       return;
     }
 
+    const ctrl = startRequest();
     setSaving(true);
     setFeedback(null);
     try {
@@ -158,6 +183,7 @@ export function DiscordSettingsPanel({
         method: 'POST',
         headers: buildAuthHeaders(),
         body: JSON.stringify(payload),
+        signal: ctrl.signal,
       });
 
       if (res.status === 404) {
@@ -179,23 +205,29 @@ export function DiscordSettingsPanel({
 
       setWebhookInput('');
       setShowWebhook(false);
+      setNotifyFillDraft(null);
+      setNotifySettleDraft(null);
+      setNotifyAlertDraft(null);
+      setSummaryMinsDraft(null);
       setFeedback({
         kind: 'success',
         text: data.message || 'Discord 通知設定已儲存至後端並即時生效！',
       });
       onRefreshLive();
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       setFeedback({
         kind: 'error',
         text: `無法連線至後端：${err instanceof Error ? err.message : '網路錯誤'}`,
       });
     } finally {
-      setSaving(false);
+      if (abortRef.current === ctrl) setSaving(false);
     }
   };
 
   const handleDisconnectDiscord = async () => {
-    if (!cleanedBase) return;
+    if (!cleanedBase || !isAllowedBackendUrl(cleanedBase)) return;
+    const ctrl = startRequest();
     setDisconnecting(true);
     setFeedback(null);
     try {
@@ -203,7 +235,15 @@ export function DiscordSettingsPanel({
         method: 'POST',
         headers: buildAuthHeaders(),
         body: JSON.stringify({ clear_discord_url: true }),
+        signal: ctrl.signal,
       });
+      if (res.status === 404) {
+        setFeedback({
+          kind: 'error',
+          text: '法蘭克福後端尚未升級至支援面板設定嘅版本，請先部署後端',
+        });
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.ok === false) {
         setFeedback({
@@ -216,18 +256,23 @@ export function DiscordSettingsPanel({
       setFeedback({ kind: 'success', text: '已中斷後端 Discord Webhook 連線' });
       onRefreshLive();
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       setFeedback({
         kind: 'error',
         text: `連線失敗：${err instanceof Error ? err.message : '網路錯誤'}`,
       });
     } finally {
-      setDisconnecting(false);
+      if (abortRef.current === ctrl) setDisconnecting(false);
     }
   };
 
   const handleSendTest = async () => {
     if (!cleanedBase) {
       setFeedback({ kind: 'error', text: '請先填寫並套用法蘭克福影子後端網址' });
+      return;
+    }
+    if (!isAllowedBackendUrl(cleanedBase)) {
+      setFeedback({ kind: 'error', text: '基於安全限制，拒絕向非 HTTPS 後端送出測試請求' });
       return;
     }
     if (webhookFormatInvalid) {
@@ -238,6 +283,7 @@ export function DiscordSettingsPanel({
       return;
     }
 
+    const ctrl = startRequest();
     setTesting(true);
     setFeedback(null);
     try {
@@ -247,6 +293,7 @@ export function DiscordSettingsPanel({
         body: JSON.stringify(
           trimmedWebhook ? { discord_webhook_url: trimmedWebhook } : {}
         ),
+        signal: ctrl.signal,
       });
 
       if (res.status === 404) {
@@ -272,12 +319,13 @@ export function DiscordSettingsPanel({
       });
       onRefreshLive();
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       setFeedback({
         kind: 'error',
         text: `發送測試失敗：${err instanceof Error ? err.message : '網路錯誤'}`,
       });
     } finally {
-      setTesting(false);
+      if (abortRef.current === ctrl) setTesting(false);
     }
   };
 

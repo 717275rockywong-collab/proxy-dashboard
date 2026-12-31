@@ -13,7 +13,8 @@ export function WavyProgressBar({
   trackColor = 'var(--wave-track)',
   ariaLabel = '上線閘門進度',
 }: WavyProgressBarProps) {
-  const clamped = Math.max(0, Math.min(100, percent));
+  const safePercent = Number.isFinite(percent) ? percent : 0;
+  const clamped = Math.max(0, Math.min(100, safePercent));
   const viewWidth = 260;
   const viewHeight = 14;
   const midY = viewHeight / 2;
@@ -48,15 +49,17 @@ export function WavyProgressBar({
         className="h-[14px] w-full overflow-visible"
       >
         {/* Remaining straight track */}
-        <line
-          x1={Math.min(viewWidth, splitX + 4)}
-          y1={midY}
-          x2={viewWidth}
-          y2={midY}
-          stroke={trackColor}
-          strokeWidth="3"
-          strokeLinecap="round"
-        />
+        {clamped < 99.5 && (
+          <line
+            x1={Math.min(viewWidth, splitX + 4)}
+            y1={midY}
+            x2={viewWidth}
+            y2={midY}
+            stroke={trackColor}
+            strokeWidth="3"
+            strokeLinecap="round"
+          />
+        )}
         {/* Active wavy progress line */}
         {wavePath && (
           <path

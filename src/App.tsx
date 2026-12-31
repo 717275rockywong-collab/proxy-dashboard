@@ -63,7 +63,7 @@ const TAB_TITLES: Record<NavTabId, string> = {
   tools: 'Platt 離線校準',
 };
 
-// Fallback parameters matching current v9-eth5m defaults when backend is offline
+// Fallback parameters matching current v10 ETH 5m defaults when backend is offline
 const DEFAULT_ACTIVE_CONFIG: ActiveConfigSummary = {
   market_asset: 'eth',
   taker_fee_rate: 0.01,
@@ -82,7 +82,7 @@ const DEFAULT_ACTIVE_CONFIG: ActiveConfigSummary = {
   value_min_edge: 0.04,
   min_roi_pct: 0.0,
   market_prior_alpha: 0.45,
-  max_model_market_divergence: 0.25,
+  max_model_market_divergence: 0.15,
   max_ask_drop_2s: 0.04,
   max_adverse_fill_drop: 0.03,
   max_adverse_fill_slippage: 0.04,
@@ -91,12 +91,19 @@ const DEFAULT_ACTIVE_CONFIG: ActiveConfigSummary = {
   max_exposure_pct: 0.008,
   max_value_exposure_pct: 0.008,
   max_high_price_exposure_pct: 0.006,
+  maker_enabled: false,
   maker_min_margin: 0.055,
-  maker_max_secs: 180,
+  maker_max_secs: 260,
   maker_min_p_true: 0.55,
-  maker_price_min: 0.3,
-  maker_price_max: 0.75,
+  maker_price_min: 0.15,
+  maker_price_max: 0.85,
   maker_rebate_rate: 0.2,
+  maker_min_spread: 0.04,
+  maker_two_sided: true,
+  maker_lot_shares: 3.0,
+  maker_min_fv_edge: 0.0,
+  maker_fill_cooldown_secs: 3.0,
+  perp_guard_enabled: true,
   latency_min_ms: 150,
   latency_max_ms: 650,
   sign_latency_min_ms: 3,
@@ -111,6 +118,7 @@ const DEFAULT_ACTIVE_CONFIG: ActiveConfigSummary = {
   clob_rtt_probe_enabled: true,
   watchdog_max_daily_drawdown_pct: 0.035,
   watchdog_max_consec_losses: 4,
+  watchdog_consec_cooldown_mins: 60,
 };
 
 function getInitialTheme(): ThemeMode {
@@ -126,11 +134,11 @@ function getInitialTheme(): ThemeMode {
 function getSavedApiBase(): string {
   try {
     const saved = window.localStorage.getItem('shadow_api_url');
-    if (saved) return saved.replace(/\/+$/, '');
+    if (saved !== null) return saved.trim().replace(/\/+$/, '');
   } catch {
     // Ignore storage access errors
   }
-  return (import.meta.env.VITE_SHADOW_API_URL || '').replace(/\/+$/, '');
+  return (import.meta.env.VITE_SHADOW_API_URL || '').trim().replace(/\/+$/, '');
 }
 
 export function App() {
@@ -149,6 +157,7 @@ export function App() {
   const [lastUpdatedTs, setLastUpdatedTs] = useState<number | null>(null);
   const requestIdRef = useRef(0);
   const lastEvalTsRef = useRef<number | null>(null);
+  const lastWindowIdRef = useRef<string | null>(null);
   const latestRemainingRef = useRef<number | null>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
 
@@ -204,6 +213,7 @@ export function App() {
       return;
     }
 
+    activeAbortRef.current?.abort();
     const reqId = ++requestIdRef.current;
     const controller = new AbortController();
     activeAbortRef.current = controller;
@@ -221,8 +231,12 @@ export function App() {
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
-      const json: PaperPayload = await res.json();
+      const raw: unknown = await res.json();
       if (reqId !== requestIdRef.current) return;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new Error('後端回傳格式無效（非 JSON 物件）');
+      }
+      const json = raw as PaperPayload;
 
       setLiveData(json);
       setApiError(null);
@@ -236,25 +250,39 @@ export function App() {
         setWindowRemaining(null);
       }
 
+      const activeWinId = json.active_window?.window_id;
       const ev = json.last_eval;
-      const evalKey = typeof ev?.eval_ts === 'number' ? ev.eval_ts : null;
-      const isNewSample = evalKey == null || evalKey !== lastEvalTsRef.current;
+      const evalMatchesWin = Boolean(activeWinId && ev?.window_id === activeWinId);
+      const evalKey =
+        evalMatchesWin && typeof ev?.eval_ts === 'number' ? ev.eval_ts : null;
+
+      if (activeWinId && activeWinId !== lastWindowIdRef.current) {
+        lastWindowIdRef.current = activeWinId;
+        lastEvalTsRef.current = null;
+        setUpSeries([]);
+        setDownSeries([]);
+      }
+
+      const isNewSample = evalKey != null && evalKey !== lastEvalTsRef.current;
       if (isNewSample) {
-        if (evalKey != null) {
-          lastEvalTsRef.current = evalKey;
-        }
+        lastEvalTsRef.current = evalKey;
         const upPx = ev?.up_best_ask ?? json.active_window?.up_best_ask;
         const dnPx = ev?.dn_best_ask ?? json.active_window?.down_best_ask;
-        if (typeof upPx === 'number' && upPx > 0) {
+        if (typeof upPx === 'number' && Number.isFinite(upPx) && upPx > 0) {
           setUpSeries((prev) => [...prev.slice(-23), upPx]);
         }
-        if (typeof dnPx === 'number' && dnPx > 0) {
+        if (typeof dnPx === 'number' && Number.isFinite(dnPx) && dnPx > 0) {
           setDownSeries((prev) => [...prev.slice(-23), dnPx]);
         }
-        if (typeof ev?.up_p_fair === 'number' && typeof ev?.dn_p_fair === 'number') {
-          const tsLabel = new Date(
-            evalKey != null ? evalKey * 1000 : Date.now()
-          ).toLocaleTimeString('zh-Hant', { hour12: false });
+        if (
+          typeof ev?.up_p_fair === 'number' &&
+          Number.isFinite(ev.up_p_fair) &&
+          typeof ev?.dn_p_fair === 'number' &&
+          Number.isFinite(ev.dn_p_fair)
+        ) {
+          const tsLabel = new Date(evalKey * 1000).toLocaleTimeString('zh-Hant', {
+            hourCycle: 'h23',
+          });
           setTrendData((prev) => [
             ...prev.slice(-39),
             {
@@ -298,24 +326,34 @@ export function App() {
     });
   }, []);
 
-  const handleSaveApiBase = useCallback((url: string) => {
-    const cleaned = url.trim().replace(/\/+$/, '');
-    lastEvalTsRef.current = null;
-    latestRemainingRef.current = null;
-    setUpSeries([]);
-    setDownSeries([]);
-    setTrendData([]);
-    setWindowRemaining(null);
-    setLiveData(null);
-    setApiError(null);
-    setApiLoading(false);
-    setApiBase(cleaned);
-    try {
-      window.localStorage.setItem('shadow_api_url', cleaned);
-    } catch {
-      // Ignore storage access errors
-    }
-  }, []);
+  const handleSaveApiBase = useCallback(
+    (url: string) => {
+      const cleaned = url.trim().replace(/\/+$/, '');
+      requestIdRef.current += 1;
+      activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
+      lastWindowIdRef.current = null;
+      lastEvalTsRef.current = null;
+      latestRemainingRef.current = null;
+      setUpSeries([]);
+      setDownSeries([]);
+      setTrendData([]);
+      setWindowRemaining(null);
+      setLiveData(null);
+      setApiError(null);
+      setApiLoading(false);
+      setApiBase(cleaned);
+      try {
+        window.localStorage.setItem('shadow_api_url', cleaned);
+      } catch {
+        // Ignore storage access errors
+      }
+      if (cleaned && cleaned === apiBase) {
+        void fetchPaperSnapshot(cleaned);
+      }
+    },
+    [apiBase, fetchPaperSnapshot]
+  );
 
   // Adaptive non-overlapping polling for /paper.json (1s in Late-Window 16–95s, 2.5s outside),
   // paused while tab is hidden and immediately refreshed on return to visible.
@@ -329,49 +367,56 @@ export function App() {
 
     let cancelled = false;
     let timerId: number | null = null;
+    let cycleGen = 0;
 
     const getPollDelayMs = () => {
       const rem = latestRemainingRef.current;
       return rem != null && rem >= 16 && rem <= 95 ? 1000 : 2500;
     };
 
-    const scheduleNext = () => {
-      if (cancelled || document.visibilityState === 'hidden') return;
+    const scheduleNext = (gen: number) => {
+      if (cancelled || gen !== cycleGen || document.visibilityState === 'hidden') return;
       if (timerId != null) {
         window.clearTimeout(timerId);
       }
       timerId = window.setTimeout(() => {
         timerId = null;
-        void runCycle();
+        void runCycle(gen);
       }, getPollDelayMs());
     };
 
-    const runCycle = async () => {
-      if (cancelled || document.visibilityState === 'hidden') return;
+    const runCycle = async (gen: number) => {
+      if (cancelled || gen !== cycleGen || document.visibilityState === 'hidden') return;
       await fetchPaperSnapshot(apiBase);
-      scheduleNext();
+      scheduleNext(gen);
     };
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
+        cycleGen += 1;
         if (timerId != null) {
           window.clearTimeout(timerId);
           timerId = null;
         }
+        requestIdRef.current += 1;
+        activeAbortRef.current?.abort();
+        activeAbortRef.current = null;
       } else if (!cancelled) {
+        cycleGen += 1;
         if (timerId != null) {
           window.clearTimeout(timerId);
           timerId = null;
         }
-        void runCycle();
+        void runCycle(cycleGen);
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    void runCycle();
+    void runCycle(cycleGen);
 
     return () => {
       cancelled = true;
+      cycleGen += 1;
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (timerId != null) {
         window.clearTimeout(timerId);
@@ -383,8 +428,9 @@ export function App() {
   }, [apiBase, liveSync, fetchPaperSnapshot]);
 
   // Smooth 1-second local countdown decrement strictly from live window remaining
+  const hasWindowRemaining = typeof liveData?.active_window?.time_remaining_s === 'number';
   useEffect(() => {
-    if (!liveSync || liveData?.active_window?.time_remaining_s === undefined) return;
+    if (!liveSync || !hasWindowRemaining) return;
     const timer = window.setInterval(() => {
       setWindowRemaining((prev) => {
         const next = prev != null ? Math.max(0, prev - 1) : null;
@@ -393,52 +439,53 @@ export function App() {
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [liveSync, liveData?.active_window?.time_remaining_s]);
+  }, [liveSync, hasWindowRemaining]);
 
   const toggleTheme = () => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
+  const copyTextSafe = async (text: string): Promise<boolean> => {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(textarea);
+        return ok;
+      } catch {
+        return false;
+      }
+    }
+  };
+
   const handleCopyApi = async () => {
     if (!apiBase) return;
-    try {
-      await navigator.clipboard.writeText(apiBase);
-    } catch {
-      const textarea = document.createElement('textarea');
-      textarea.value = apiBase;
-      textarea.style.position = 'fixed';
-      textarea.style.opacity = '0';
-      document.body.appendChild(textarea);
-      textarea.select();
-      document.execCommand('copy');
-      document.body.removeChild(textarea);
+    if (await copyTextSafe(apiBase)) {
+      setCopiedApi(true);
+      window.setTimeout(() => setCopiedApi(false), 1800);
     }
-    setCopiedApi(true);
-    window.setTimeout(() => setCopiedApi(false), 1800);
   };
 
   const handleCopyCmd = async (id: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      const textarea = document.createElement('textarea');
-      textarea.value = text;
-      textarea.style.position = 'fixed';
-      textarea.style.opacity = '0';
-      document.body.appendChild(textarea);
-      textarea.select();
-      document.execCommand('copy');
-      document.body.removeChild(textarea);
+    if (await copyTextSafe(text)) {
+      setCopiedCmd(id);
+      window.setTimeout(() => setCopiedCmd((cur) => (cur === id ? null : cur)), 1800);
     }
-    setCopiedCmd(id);
-    window.setTimeout(() => setCopiedCmd((cur) => (cur === id ? null : cur)), 1800);
   };
 
   const handleRefreshGate = () => {
     if (refreshingGate) return;
     setRefreshingGate(true);
     if (apiBase) {
-      fetchPaperSnapshot(apiBase);
+      void fetchPaperSnapshot(apiBase);
     }
     window.setTimeout(() => setRefreshingGate(false), 750);
   };
@@ -540,7 +587,9 @@ export function App() {
   const tradesGateTargetMatch = liveData?.gates
     ?.find((g) => g.id === 'trades_count')
     ?.target_display?.match(/\d+/);
-  const gateTargetTrades = tradesGateTargetMatch ? Number(tradesGateTargetMatch[0]) : 100;
+  const parsedTarget = tradesGateTargetMatch ? Number(tradesGateTargetMatch[0]) : 100;
+  const gateTargetTrades =
+    Number.isFinite(parsedTarget) && parsedTarget > 0 ? parsedTarget : 100;
   const gateProgressPct =
     settledTrades != null
       ? Math.min(100, Math.round((settledTrades / gateTargetTrades) * 100))
@@ -820,11 +869,15 @@ export function App() {
                           >
                             {!backendVersion
                               ? 'v10 Taker 基準'
-                              : backendVersion.includes('v10.5')
-                                ? 'v10.5-obs · 純 Taker'
-                                : backendVersion.includes('v10.4')
-                                  ? 'v10.4-taker · 純 Taker'
-                                  : backendVersion.includes('v10')
+                              : backendVersion.includes('v10.7')
+                                ? 'v10.7-auditfix · 純 Taker'
+                                : backendVersion.includes('v10.6')
+                                  ? 'v10.6-wdreset · 純 Taker'
+                                  : backendVersion.includes('v10.5')
+                                    ? 'v10.5-obs · 純 Taker'
+                                    : backendVersion.includes('v10.4')
+                                      ? 'v10.4-taker · 純 Taker'
+                                      : backendVersion.includes('v10')
                                     ? liveData?.active_config?.maker_enabled === false
                                       ? 'v10 純 Taker（Maker 停用）'
                                       : 'v10-perp 雙邊護欄版'
@@ -1162,8 +1215,8 @@ export function App() {
                   </div>
                   <div className="tabular-nums text-[11px] text-slate-500 dark:text-[#8B92A5]">
                     {wd
-                      ? `連虧 ${wd.consecutive_losses} / 4 · 回撤 ${(wd.daily_drawdown_pct * 100).toFixed(2)}%`
-                      : '唯讀監控（不可手動關閉）'}
+                      ? `連虧 ${wd.consecutive_losses} / ${wd.max_consec_losses ?? cfg.watchdog_max_consec_losses} · 回撤 ${(wd.daily_drawdown_pct * 100).toFixed(2)}%`
+                      : '連敗冷卻自動重置／手動解鎖'}
                   </div>
                 </button>
               </section>
@@ -1433,27 +1486,35 @@ export function App() {
                   </div>
 
                   <div className="flex w-full flex-col gap-2.5">
-                    <div className="flex h-[6px] w-full overflow-hidden rounded-full bg-slate-900/[0.08] dark:bg-white/[0.08]">
-                      <div
-                        className="h-full bg-[#3B82F6] transition-all duration-300"
-                        style={{ width: bankroll != null ? '98.75%' : '0%' }}
-                      />
-                      <div
-                        className="h-full bg-[#94A3B8] transition-all duration-300 dark:bg-[#64748B]"
-                        style={{ width: bankroll != null ? '1.25%' : '0%' }}
-                      />
-                    </div>
+                    {(() => {
+                      const capPct = Math.max(0, Math.min(100, exposurePct * 100));
+                      const availPct = 100 - capPct;
+                      return (
+                        <>
+                          <div className="flex h-[6px] w-full overflow-hidden rounded-full bg-slate-900/[0.08] dark:bg-white/[0.08]">
+                            <div
+                              className="h-full bg-[#3B82F6] transition-all duration-300"
+                              style={{ width: bankroll != null ? `${availPct.toFixed(2)}%` : '0%' }}
+                            />
+                            <div
+                              className="h-full bg-[#94A3B8] transition-all duration-300 dark:bg-[#64748B]"
+                              style={{ width: bankroll != null ? `${capPct.toFixed(2)}%` : '0%' }}
+                            />
+                          </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
-                      <span className="inline-flex items-center gap-1.5 tabular-nums">
-                        <span className="h-2 w-2 rounded-full bg-[#3B82F6]" />
-                        可用 {availableUsd != null ? `$${availableUsd.toFixed(2)}` : '--'}
-                      </span>
-                      <span className="inline-flex items-center gap-1.5 tabular-nums">
-                        <span className="h-2 w-2 rounded-full bg-[#94A3B8] dark:bg-[#64748B]" />
-                        上限 1.25% {exposureUsd != null ? `$${exposureUsd.toFixed(2)}` : '--'}
-                      </span>
-                    </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
+                            <span className="inline-flex items-center gap-1.5 tabular-nums">
+                              <span className="h-2 w-2 rounded-full bg-[#3B82F6]" />
+                              可用 {availableUsd != null ? `$${availableUsd.toFixed(2)}` : '--'}
+                            </span>
+                            <span className="inline-flex items-center gap-1.5 tabular-nums">
+                              <span className="h-2 w-2 rounded-full bg-[#94A3B8] dark:bg-[#64748B]" />
+                              上限 {capPct.toFixed(2)}% {exposureUsd != null ? `$${exposureUsd.toFixed(2)}` : '--'}
+                            </span>
+                          </div>
+                        </>
+                      );
+                    })()}
                   </div>
                 </button>
               </section>
@@ -1485,9 +1546,9 @@ export function App() {
                       className={`tabular-nums text-[28px] font-bold leading-tight tracking-[-0.025em] ${
                         dailyDrawdownPct == null
                           ? 'text-slate-900 dark:text-white'
-                          : dailyDrawdownPct >= 3.0
+                          : dailyDrawdownPct >= cfg.watchdog_max_daily_drawdown_pct * 85
                             ? 'text-rose-500 dark:text-rose-400'
-                            : dailyDrawdownPct >= 2.0
+                            : dailyDrawdownPct >= cfg.watchdog_max_daily_drawdown_pct * 55
                               ? 'text-amber-600 dark:text-amber-300'
                               : 'text-slate-900 dark:text-white'
                       }`}
@@ -1844,6 +1905,7 @@ export function App() {
           ) : activeTab === 'config' ? (
             <div className="flex flex-col gap-4">
               <DiscordSettingsPanel
+                key={apiBase}
                 apiBase={apiBase}
                 onUpdateApiBase={handleSaveApiBase}
                 notifications={liveData?.notifications}
@@ -1859,9 +1921,9 @@ export function App() {
                 <span>
                   以下參數對應{' '}
                   <strong className="font-semibold text-slate-900 dark:text-white">
-                    方案 C（{activeAssetUpper} 5m · Fee {(activeFeeRate * 100).toFixed(0)}% · {backendVersion ?? 'plan-c-v9-eth5m'}）
+                    方案 C（{activeAssetUpper} 5m · Fee {(activeFeeRate * 100).toFixed(0)}% · {backendVersion ?? 'plan-c-v10.7-auditfix'}）
                   </strong>
-                  ；方案 B 為無軟封禁對照、Maker 為加固 Post-Only 掛單對照。
+                  ；方案 B 為無軟封禁對照、Maker 為{cfg.maker_enabled === false ? '已停用之歷史' : '加固 Post-Only 掛單'}對照。
                 </span>
                 <span
                   className={`rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold ${
@@ -1873,7 +1935,7 @@ export function App() {
                   }`}
                 >
                   {!liveData
-                    ? '未連線（顯示 v9-eth5m 預設）'
+                    ? '未連線（顯示 v10 ETH 5m 預設）'
                     : hasLiveConfig
                       ? `已即時同步 active_config · ${backendEpoch ?? 'live'}`
                       : `已連線 ${backendVersion ?? ''}（待部署 active_config，暫顯示預設）`}
@@ -1886,11 +1948,11 @@ export function App() {
                   items: [
                     [
                       '目標市場與動態費率',
-                      `${activeAssetUpper}-UpDown-5m · Taker 費率 ${(activeFeeRate * 100).toFixed(2)}% × p(1−p)（ETH 5m 費率比 BTC 低 5 倍）`,
+                      `${activeAssetUpper}-UpDown-5m · Taker 費率 ${(activeFeeRate * 100).toFixed(2)}% × p(1−p)${activeAssetUpper === 'ETH' ? '（ETH 5m 費率比 BTC 低 5 倍）' : ''}`,
                     ],
                     [
                       '開盤基準價 K',
-                      isBackendV9 || backendVersion?.includes('twap5')
+                      isBackendV9 || backendVersion?.includes('v10') || backendVersion?.includes('twap5')
                         ? `50/50 Binance ${activeAssetUpper}USDT+${activeAssetUpper}USDC 本地 TWAP60 [t-64..t-5]（對齊 Chainlink +5s）`
                         : '同座標 CEX 本地 TWAP60（免除 Chainlink 座標基差偏移）',
                     ],
@@ -1910,7 +1972,7 @@ export function App() {
                     ],
                     [
                       '現貨合成與波動驟升保護',
-                      `${isBackendV9 || backendVersion?.includes('twap5') ? '50/50 BN USDT+USDC 慢基差' : '70/30 去基差 BN/CB'} · VOL_SHOCK > ${cfg.vol_shock_ratio_max.toFixed(1)}× 暫停開倉`,
+                      `${isBackendV9 || backendVersion?.includes('v10') || backendVersion?.includes('twap5') ? '50/50 BN USDT+USDC 慢基差' : '70/30 去基差 BN/CB'} · VOL_SHOCK > ${cfg.vol_shock_ratio_max.toFixed(1)}× 暫停開倉`,
                     ],
                     [
                       '市場先驗收縮 α',
@@ -1930,8 +1992,8 @@ export function App() {
                       `$${cfg.price_min.toFixed(2)} – $${cfg.price_max.toFixed(2)}（訊號與延遲成交雙重鎖定）`,
                     ],
                     [
-                      '防接飛刀與 CEX 反轉保護',
-                      `2s 跌 >${(cfg.max_ask_drop_2s * 100).toFixed(0)}¢ · 5s/15s CEX 逆轉攔截 · |p_cal − mid| > ${(cfg.max_model_market_divergence * 100).toFixed(0)}% 跳過`,
+                      '防接飛刀、CEX 反轉與 Perp 護欄',
+                      `2s 跌 >${(cfg.max_ask_drop_2s * 100).toFixed(0)}¢ · 5s/15s CEX 逆轉 · Perp 前瞻護欄${cfg.perp_guard_enabled === false ? '關閉' : '啟用'} · |p_cal − mid| > ${(cfg.max_model_market_divergence * 100).toFixed(0)}% 跳過`,
                     ],
                     [
                       '邊際與 ROI 門檻',
@@ -1948,7 +2010,7 @@ export function App() {
                   ],
                 },
                 {
-                  title: '三段式延遲、加固 Maker、護欄與帳本紀元',
+                  title: '三段式延遲、Post-Only Maker、護欄與帳本紀元',
                   items: [
                     [
                       '三段式執行延遲模擬',
@@ -1960,19 +2022,21 @@ export function App() {
                     ],
                     [
                       '加固 Post-Only Maker',
-                      `0%費＋${(cfg.maker_rebate_rate * 100).toFixed(0)}%返佣 · T≤${Math.round(cfg.maker_max_secs)}s、p≥${(cfg.maker_min_p_true * 100).toFixed(0)}%、≥${(cfg.maker_min_margin * 100).toFixed(1)}¢折讓、$${(cfg.maker_price_min ?? cfg.price_min).toFixed(2)}–$${cfg.maker_price_max.toFixed(2)}`,
+                      cfg.maker_enabled === false
+                        ? '已停用（保留 SQLite 歷史紀錄；不產生新報價或延遲雜訊）'
+                        : `0%費＋${(cfg.maker_rebate_rate * 100).toFixed(0)}%返佣 · ${cfg.maker_two_sided ? '雙邊做市' : '單邊'} · 價差≥${Math.round((cfg.maker_min_spread ?? 0.04) * 100)}¢ · 固定 ${cfg.maker_lot_shares ?? 3} 份 · T≤${Math.round(cfg.maker_max_secs)}s · $${(cfg.maker_price_min ?? 0.15).toFixed(2)}–$${cfg.maker_price_max.toFixed(2)}`,
                     ],
                     [
                       'Bandit 獎懲與歸因',
                       '3s/10s Markout · 逆向 -0.20 / 潔淨勝單 +0.10 · WIN_WITH_ADVERSE 不扣分',
                     ],
                     [
-                      'Hard Watchdog（持久化）',
-                      `當日峰值回撤 ≥ ${(cfg.watchdog_max_daily_drawdown_pct * 100).toFixed(1)}% 或連虧 ≥ ${cfg.watchdog_max_consec_losses} 輪（跨重啟保留）`,
+                      'Hard Watchdog（持久化＋冷卻重置）',
+                      `當日峰值回撤 ≥ ${(cfg.watchdog_max_daily_drawdown_pct * 100).toFixed(1)}%（鎖至次日 UTC）或連虧 ≥ ${cfg.watchdog_max_consec_losses} 輪（冷卻 ${cfg.watchdog_consec_cooldown_mins ?? 60}m 自動重置）`,
                     ],
                     [
                       '帳本重置紀元',
-                      `LEDGER_EPOCH = ${backendEpoch ?? 'v6-opt-20261228'}`,
+                      `LEDGER_EPOCH = ${backendEpoch ?? 'v10-perp-20261230'}`,
                     ],
                   ],
                 },

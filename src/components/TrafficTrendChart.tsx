@@ -40,8 +40,8 @@ function CustomTooltip({
 }: CustomTooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
 
-  const aVal = payload.find((p) => p.dataKey === 'upload')?.value ?? 0;
-  const bVal = payload.find((p) => p.dataKey === 'download')?.value ?? 0;
+  const aVal = payload.find((p) => p.dataKey === 'upload')?.value;
+  const bVal = payload.find((p) => p.dataKey === 'download')?.value;
 
   return (
     <div className="rounded-xl border border-slate-900/[0.09] bg-white/95 px-3.5 py-2.5 shadow-xl backdrop-blur-md dark:border-white/[0.08] dark:bg-[#10131C]/95">
@@ -52,8 +52,7 @@ function CustomTooltip({
             {seriesALabel}
           </span>
           <span className="tabular-nums font-semibold text-slate-900 dark:text-white">
-            {aVal.toFixed(1)}
-            {unit}
+            {typeof aVal === 'number' ? `${aVal.toFixed(1)}${unit}` : '--'}
           </span>
         </div>
         <div className="flex items-center justify-between gap-5">
@@ -62,8 +61,7 @@ function CustomTooltip({
             {seriesBLabel}
           </span>
           <span className="tabular-nums font-semibold text-slate-900 dark:text-white">
-            {bVal.toFixed(1)}
-            {unit}
+            {typeof bVal === 'number' ? `${bVal.toFixed(1)}${unit}` : '--'}
           </span>
         </div>
       </div>

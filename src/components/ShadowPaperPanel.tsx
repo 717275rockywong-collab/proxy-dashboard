@@ -12,6 +12,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { PaperPayload, RecentTradeRow } from '../types/paper';
+import {
+  getSavedAdminTokenForBase,
+  isAllowedBackendUrl,
+} from '../utils/auth';
 
 export interface ShadowPaperPanelProps {
   apiBase: string;
@@ -153,7 +157,7 @@ function formatHktTimestamp(ts: number): string {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-    hour12: false,
+    hourCycle: 'h23',
   }).formatToParts(new Date(ts * 1000));
   const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
   return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}:${get('second')}`;
@@ -172,17 +176,25 @@ function formatHktDateStamp(): string {
 
 function escapeCsvCell(value: string | number | null | undefined): string {
   if (value == null) return '';
-  const str = String(value);
+  let str = String(value);
+  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
 }
 
-function buildCsvFilename(epoch: string | undefined, scope: string): string {
+function buildCsvFilename(
+  epoch: string | undefined,
+  scope: string,
+  asset?: string
+): string {
+  const safeAsset = (asset || 'eth').toLowerCase().replace(/[^a-z0-9]/g, '');
   const safeEpoch = (epoch || 'shadow').replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeScope = scope.replace(/[^a-zA-Z0-9_-]/g, '_');
-  return `pm-btc5m-${safeEpoch}-${safeScope}-${formatHktDateStamp()}.csv`;
+  return `pm-${safeAsset}5m-${safeEpoch}-${safeScope}-${formatHktDateStamp()}.csv`;
 }
 
 function downloadTradesCsv(rows: RecentTradeRow[], filename: string): void {
@@ -195,11 +207,18 @@ function downloadTradesCsv(rows: RecentTradeRow[], filename: string): void {
     '方向',
     '狀態桶',
     '成交狀態',
+    '訊號賣一/限價($)',
     '成交均價($)',
     '模型勝率(%)',
+    '成交時勝率(%)',
     '訊號EV(%)',
+    '滑點($)',
+    '手續費($)',
+    '份數',
+    '金額($)',
     '淨損益($)',
     '歸因',
+    '跳過/取消原因',
     '執行延遲(ms)',
   ];
   const lines = [headers.map(escapeCsvCell).join(',')];
@@ -213,11 +232,18 @@ function downloadTradesCsv(rows: RecentTradeRow[], filename: string): void {
         row.direction,
         row.bucket_id,
         row.fill_status,
+        row.best_ask_at_sig != null ? row.best_ask_at_sig.toFixed(4) : '',
         row.fill_price_vwap != null ? row.fill_price_vwap.toFixed(4) : '',
         (row.p_true * 100).toFixed(2),
+        row.p_true_at_fill != null ? (row.p_true_at_fill * 100).toFixed(2) : '',
         (row.ev_at_sig * 100).toFixed(2),
+        row.realized_slippage != null ? row.realized_slippage.toFixed(4) : '',
+        row.taker_fee != null ? row.taker_fee.toFixed(5) : '',
+        row.shares != null ? row.shares.toFixed(4) : '',
+        row.notional_usd != null ? row.notional_usd.toFixed(4) : '',
         row.net_pnl != null ? row.net_pnl.toFixed(4) : '',
         row.attribution ?? '',
+        row.skip_reason ?? '',
         row.latency_ms != null ? row.latency_ms : '',
       ]
         .map(escapeCsvCell)
@@ -386,6 +412,57 @@ export function ShadowPaperPanel({
 }: ShadowPaperPanelProps) {
   const [draftUrl, setDraftUrl] = useState<string>(apiBase);
   const [tradeFilter, setTradeFilter] = useState<'all' | 'filled' | 'blocked' | 'plan_c'>('all');
+  const [wdResetting, setWdResetting] = useState(false);
+  const [wdResetMsg, setWdResetMsg] = useState<string | null>(null);
+
+  const wdCooldownLeftMins = useMemo(() => {
+    const wd = data?.watchdog;
+    if (!wd?.kill_switch_active) return null;
+    const isConsec =
+      wd.trigger_kind === 'CONSECUTIVE_LOSSES' ||
+      Boolean(wd.trigger_reason?.startsWith('CONSECUTIVE_LOSSES_LIMIT'));
+    const cdMins = wd.consec_cooldown_mins ?? data?.active_config?.watchdog_consec_cooldown_mins ?? 0;
+    if (!isConsec || cdMins <= 0 || wd.triggered_at_ts == null || lastUpdatedTs == null) {
+      return null;
+    }
+    const elapsedSecs = lastUpdatedTs / 1000 - wd.triggered_at_ts;
+    return Math.max(0, Math.ceil((cdMins * 60 - elapsedSecs) / 60));
+  }, [data?.watchdog, data?.active_config?.watchdog_consec_cooldown_mins, lastUpdatedTs]);
+
+  const handleResetWatchdog = async () => {
+    const cleaned = apiBase.trim().replace(/\/+$/, '');
+    if (!cleaned || !isAllowedBackendUrl(cleaned)) {
+      setWdResetMsg('後端網址無效或非 HTTPS');
+      return;
+    }
+    setWdResetting(true);
+    setWdResetMsg(null);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const tok = getSavedAdminTokenForBase(cleaned);
+      if (tok) headers['X-Admin-Token'] = tok;
+      const res = await fetch(`${cleaned}/api/watchdog/reset`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ reset_drawdown_baseline: false }),
+      });
+      if (res.status === 404) {
+        setWdResetMsg('後端尚未部署 v10.6+ 重置 API');
+        return;
+      }
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.ok === false) {
+        setWdResetMsg(json.error || `重置失敗（HTTP ${res.status}）`);
+        return;
+      }
+      setWdResetMsg('已手動解鎖（保留當日回撤基線）');
+      onRefresh();
+    } catch (err) {
+      setWdResetMsg(err instanceof Error ? err.message : '網路錯誤');
+    } finally {
+      setWdResetting(false);
+    }
+  };
 
   const tradeGroups = useMemo(
     () => groupTradesBySignal(data?.recent_trades ?? []),
@@ -567,7 +644,7 @@ export function ShadowPaperPanel({
           <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
             <div className="bento-card p-4">
               <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                {(data.active_config?.market_asset ?? (data.active_window?.window_id?.startsWith('eth-') ? 'eth' : 'btc')).toUpperCase()}/USD 中價
+                {(data.active_config?.market_asset ?? (data.active_window?.window_id?.startsWith('btc-') ? 'btc' : 'eth')).toUpperCase()}/USD 中價
               </div>
               <div className="tabular-nums mt-1 text-[22px] font-bold text-slate-900 dark:text-white">
                 ${data.spot_mid && data.spot_mid > 0 ? data.spot_mid.toFixed(2) : '--'}
@@ -603,8 +680,20 @@ export function ShadowPaperPanel({
             </div>
 
             <div className="bento-card p-4">
-              <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                Hard Watchdog（峰值回撤）
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
+                  Hard Watchdog（峰值回撤）
+                </div>
+                {data.watchdog?.kill_switch_active && (
+                  <button
+                    type="button"
+                    disabled={wdResetting}
+                    onClick={handleResetWatchdog}
+                    className="rounded-lg bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-600 transition hover:bg-rose-500/25 disabled:opacity-50 dark:text-rose-300"
+                  >
+                    {wdResetting ? '解鎖中...' : '手動重置'}
+                  </button>
+                )}
               </div>
               <div className="mt-1.5 text-[14px] font-semibold">
                 {data.watchdog?.kill_switch_active ? (
@@ -614,13 +703,32 @@ export function ShadowPaperPanel({
                 )}
               </div>
               <div className="tabular-nums mt-1 text-[11px] text-slate-500 dark:text-[#8B92A5]">
-                連虧 {data.watchdog?.consecutive_losses ?? 0} | 回撤{' '}
-                {((data.watchdog?.daily_drawdown_pct ?? 0) * 100).toFixed(2)}%
+                連虧 {data.watchdog?.consecutive_losses ?? 0}
+                {typeof data.watchdog?.max_consec_losses === 'number'
+                  ? `/${data.watchdog.max_consec_losses}`
+                  : ''}{' '}
+                | 回撤 {((data.watchdog?.daily_drawdown_pct ?? 0) * 100).toFixed(2)}%
                 {typeof data.watchdog?.daily_peak_bankroll === 'number' &&
                 data.watchdog.daily_peak_bankroll > 0
                   ? ` · 峰值 $${data.watchdog.daily_peak_bankroll.toFixed(2)}`
                   : ''}
               </div>
+              {data.watchdog?.kill_switch_active && data.watchdog.trigger_reason && (
+                <div className="mt-1 truncate text-[10.5px] text-rose-500/90 dark:text-rose-300/90" title={data.watchdog.trigger_reason}>
+                  {data.watchdog.trigger_reason}
+                  {wdCooldownLeftMins != null ? ` · 約 ${wdCooldownLeftMins}m 後自動解鎖` : ''}
+                </div>
+              )}
+              {!data.watchdog?.kill_switch_active && (data.watchdog?.auto_reset_count ?? 0) > 0 && (
+                <div className="mt-1 text-[10.5px] text-slate-400 dark:text-[#8B92A5]">
+                  本日自動冷卻重置 {data.watchdog?.auto_reset_count} 次
+                </div>
+              )}
+              {wdResetMsg && (
+                <div className="mt-1 text-[10.5px] text-slate-600 dark:text-[#CBD5E1]">
+                  {wdResetMsg}
+                </div>
+              )}
             </div>
 
             <div className="bento-card p-4">
@@ -633,7 +741,8 @@ export function ShadowPaperPanel({
                   : data.calibration_version || '--'}
               </div>
               <div className="tabular-nums mt-1 text-[11px] text-slate-500 dark:text-[#8B92A5]">
-                HAR-σ {((data.sigma_ewma ?? 0) * 100).toFixed(4)}% · 分位{' '}
+                {data.active_config?.har_rv_floor ? 'HAR-σ' : 'σ-15/60'}{' '}
+                {((data.sigma_ewma ?? 0) * 100).toFixed(4)}% · 分位{' '}
                 {((data.vol_quantile ?? 0) * 100).toFixed(0)}%
               </div>
             </div>
@@ -816,7 +925,7 @@ export function ShadowPaperPanel({
                     },
                   ]
                 : []),
-              ...(c.brier_model != null || b.brier_model != null
+              ...(c.brier_model != null || b.brier_model != null || m?.brier_model != null
                 ? [
                     {
                       label: 'Brier（模型 / 盤口 / 差）',
@@ -835,7 +944,7 @@ export function ShadowPaperPanel({
                     },
                   ]
                 : []),
-              ...(c.t_stat != null || b.t_stat != null
+              ...(c.t_stat != null || b.t_stat != null || m?.t_stat != null
                 ? [
                     {
                       label: '統計顯著性 (t-stat)',
@@ -881,7 +990,7 @@ export function ShadowPaperPanel({
                       方案 C（主帳本）vs 方案 B（Taker 對照）vs Maker（{data.active_config?.maker_enabled === false ? '已停用 · 歷史紀錄' : 'Post-Only 掛單對照'}）
                     </h2>
                     <p className="mt-0.5 text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                      三個帳本共用同一套唯讀影子引擎（{data.strategy_version ?? 'plan-c-v10.5-obs'}）：方案 B 作無軟封禁／熔斷對照；
+                      三個帳本共用同一套唯讀影子引擎（{data.strategy_version ?? 'plan-c-v10.7-auditfix'}）：方案 B 作無軟封禁／熔斷對照；
                       {data.active_config?.maker_enabled === false
                         ? ' Maker 被動報價目前已停用，只保留 SQLite 歷史紀錄供回顧（唔再產生報價或混入延遲統計）。'
                         : ` Maker 模擬 0% 費＋${Math.round((data.active_config?.maker_rebate_rate ?? 0.2) * 100)}% 返佣、雙邊價差≥${Math.round((data.active_config?.maker_min_spread ?? 0.04) * 100)}¢ 並嚴格跌穿先成交（含 Perp 撤單與三段式延遲）。`}
@@ -971,7 +1080,7 @@ export function ShadowPaperPanel({
                     const rows = filteredTradeGroups.flatMap((g) => g.rows);
                     downloadTradesCsv(
                       rows,
-                      buildCsvFilename(data.ledger_epoch, tradeFilter)
+                      buildCsvFilename(data.ledger_epoch, tradeFilter, data.active_config?.market_asset)
                     );
                   }}
                   className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-900/[0.09] bg-slate-900/[0.03] px-2.5 text-[11.5px] font-medium text-slate-700 transition-colors hover:bg-slate-900/[0.07] disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-[#E5E7EB] dark:hover:bg-white/[0.09]"
@@ -1127,8 +1236,10 @@ export function ShadowPaperPanel({
                                       : '未成交'}
                                 </span>
                               </div>
-                              <div className={`text-[11px] ${attrMeta.className}`}>
-                                {attrMeta.label}
+                              <div className={`truncate text-[11px] ${attrMeta.className}`} title={row.skip_reason ?? undefined}>
+                                {row.skip_reason && row.fill_status !== 'FILLED'
+                                  ? row.skip_reason
+                                  : attrMeta.label}
                               </div>
                             </div>
                           );
@@ -1224,9 +1335,9 @@ export function ShadowPaperPanel({
 
           {/* Post-Only Maker Shadow Ledger Recent Trades */}
           {(() => {
-            const makerMaxSecs = Math.round(data.active_config?.maker_max_secs ?? 40);
-            const makerPriceMin = (data.active_config?.maker_price_min ?? 0.72).toFixed(2);
-            const makerPriceMax = (data.active_config?.maker_price_max ?? 0.8).toFixed(2);
+            const makerMaxSecs = Math.round(data.active_config?.maker_max_secs ?? 260);
+            const makerPriceMin = (data.active_config?.maker_price_min ?? 0.15).toFixed(2);
+            const makerPriceMax = (data.active_config?.maker_price_max ?? 0.85).toFixed(2);
             const makerRebatePct = Math.round((data.active_config?.maker_rebate_rate ?? 0.2) * 100);
             const makerEnabled = data.active_config?.maker_enabled !== false;
             const makerMinSpreadCents = Math.round((data.active_config?.maker_min_spread ?? 0.04) * 100);
@@ -1254,7 +1365,7 @@ export function ShadowPaperPanel({
                   onClick={() =>
                     downloadTradesCsv(
                       makerRows,
-                      buildCsvFilename(data.ledger_epoch, 'maker')
+                      buildCsvFilename(data.ledger_epoch, 'maker', data.active_config?.market_asset)
                     )
                   }
                   className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-900/[0.09] bg-slate-900/[0.03] px-2.5 text-[11.5px] font-medium text-slate-700 transition-colors hover:bg-slate-900/[0.07] disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-[#E5E7EB] dark:hover:bg-white/[0.09]"
@@ -1303,7 +1414,11 @@ export function ShadowPaperPanel({
                           <span className="text-slate-600 dark:text-[#CBD5E1]">
                             限價{' '}
                             <strong className="text-slate-900 dark:text-white">
-                              {row.fill_price_vwap != null ? `$${row.fill_price_vwap.toFixed(2)}` : '--'}
+                              {row.fill_price_vwap != null
+                                ? `$${row.fill_price_vwap.toFixed(2)}`
+                                : row.best_ask_at_sig != null
+                                  ? `$${row.best_ask_at_sig.toFixed(2)} (限價)`
+                                  : '--'}
                             </strong>{' '}
                             · 勝率 {(row.p_true * 100).toFixed(1)}% · EV{' '}
                             {row.ev_at_sig >= 0 ? '+' : ''}
@@ -1328,7 +1443,11 @@ export function ShadowPaperPanel({
                           </span>
                         </div>
                         <div className="flex items-center justify-between text-[11px]">
-                          <span className={attrMeta.className}>{attrMeta.label}</span>
+                          <span className={`truncate ${attrMeta.className}`} title={row.skip_reason ?? undefined}>
+                            {row.skip_reason && row.fill_status !== 'FILLED'
+                              ? row.skip_reason
+                              : attrMeta.label}
+                          </span>
                           <span className="tabular-nums text-slate-400 dark:text-[#8B92A5]">
                             {formatSignalTime(row.signal_ts)}
                           </span>
@@ -1383,7 +1502,11 @@ export function ShadowPaperPanel({
                               </span>
                             </td>
                             <td className="py-2 pr-3 font-medium text-slate-900 dark:text-white">
-                              {row.fill_price_vwap != null ? `$${row.fill_price_vwap.toFixed(2)}` : '--'}
+                              {row.fill_price_vwap != null
+                                ? `$${row.fill_price_vwap.toFixed(2)}`
+                                : row.best_ask_at_sig != null
+                                  ? `$${row.best_ask_at_sig.toFixed(2)} (限價)`
+                                  : '--'}
                             </td>
                             <td className="py-2 pr-3 text-slate-600 dark:text-[#CBD5E1]">
                               {(row.p_true * 100).toFixed(1)}% / {row.ev_at_sig >= 0 ? '+' : ''}
@@ -1406,8 +1529,10 @@ export function ShadowPaperPanel({
                                   ? '待結算'
                                   : '未成交'}
                             </td>
-                            <td className={`whitespace-nowrap py-2 text-[11.5px] ${attrMeta.className}`}>
-                              {attrMeta.label}
+                            <td className={`whitespace-nowrap py-2 text-[11.5px] ${attrMeta.className}`} title={row.skip_reason ?? undefined}>
+                              {row.skip_reason && row.fill_status !== 'FILLED'
+                                ? row.skip_reason
+                                : attrMeta.label}
                             </td>
                           </tr>
                         );

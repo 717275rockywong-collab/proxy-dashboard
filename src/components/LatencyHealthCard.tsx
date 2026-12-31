@@ -23,7 +23,7 @@ export function LatencyHealthCard({
   const totalMs = last?.total_ms || 0;
 
   const pct = (part: number) =>
-    totalMs > 0 ? Math.max(part > 0 ? 4 : 0, Math.round((part / totalMs) * 100)) : 0;
+    totalMs > 0 && part > 0 ? Math.max(0.5, (part / totalMs) * 100) : 0;
 
   return (
     <section
@@ -42,7 +42,7 @@ export function LatencyHealthCard({
               真實延遲與網路健康（三段式執行模擬）
             </h2>
             <p className="text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
-              Fly 法蘭克福實測 CLOB RTT ＋ EIP-712 簽名 ＋ 撮合排隊與 10% 長尾尖峰
+              Fly 法蘭克福實測 CLOB RTT ＋ EIP-712 簽名 ＋ 撮合排隊與長尾尖峰
             </p>
           </div>
         </div>
@@ -60,10 +60,10 @@ export function LatencyHealthCard({
             <Wifi className="h-3 w-3" />
             CLOB 探針：{probe ? probe.status : '待連線'}
           </span>
-          {evalLatencyUs != null && (
+          {evalLatencyUs != null && evalLatencyUs > 0 && (
             <span className="inline-flex items-center gap-1 rounded-full bg-slate-900/[0.05] px-2.5 py-0.5 tabular-nums text-[11.5px] font-medium text-slate-600 dark:bg-white/[0.06] dark:text-[#CBD5E1]">
               <Cpu className="h-3 w-3 text-[#3B82F6]" />
-              評估 {evalLatencyUs}µs
+              評估 {evalLatencyUs >= 1000 ? `${(evalLatencyUs / 1000).toFixed(2)}ms` : `${evalLatencyUs}µs`}
             </span>
           )}
         </div>

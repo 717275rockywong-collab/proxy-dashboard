@@ -177,6 +177,9 @@ export interface ActiveConfigSummary {
   maker_rebate_rate: number;
   maker_min_spread?: number;
   maker_two_sided?: boolean;
+  maker_lot_shares?: number;
+  maker_min_fv_edge?: number;
+  maker_fill_cooldown_secs?: number;
   perp_guard_enabled?: boolean;
   latency_min_ms: number;
   latency_max_ms: number;
@@ -192,6 +195,7 @@ export interface ActiveConfigSummary {
   clob_rtt_probe_enabled: boolean;
   watchdog_max_daily_drawdown_pct: number;
   watchdog_max_consec_losses: number;
+  watchdog_consec_cooldown_mins?: number;
 }
 
 export interface NotificationTelemetry {
@@ -238,12 +242,19 @@ export interface PaperPayload {
     polymarket_age_ms?: number;
   };
   watchdog?: {
+    max_daily_drawdown_pct?: number;
+    max_consec_losses?: number;
+    consec_cooldown_mins?: number;
     kill_switch_active: boolean;
     trigger_reason?: string | null;
+    trigger_kind?: string | null;
+    triggered_at_ts?: number | null;
+    auto_reset_count?: number;
     daily_start_bankroll?: number;
     daily_peak_bankroll?: number;
     daily_drawdown_pct: number;
     consecutive_losses: number;
+    day_utc?: string;
   };
   gates?: GateStatus[];
   all_gates_passed?: boolean;
