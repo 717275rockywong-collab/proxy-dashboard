@@ -193,6 +193,7 @@ export interface ActiveConfigSummary {
   tail_spike_min_ms: number;
   tail_spike_max_ms: number;
   clob_rtt_probe_enabled: boolean;
+  watchdog_enabled?: boolean;
   watchdog_max_daily_drawdown_pct: number;
   watchdog_max_consec_losses: number;
   watchdog_consec_cooldown_mins?: number;
@@ -242,6 +243,8 @@ export interface PaperPayload {
     polymarket_age_ms?: number;
   };
   watchdog?: {
+    enabled?: boolean;
+    enabled_overridden?: boolean;
     max_daily_drawdown_pct?: number;
     max_consec_losses?: number;
     consec_cooldown_mins?: number;

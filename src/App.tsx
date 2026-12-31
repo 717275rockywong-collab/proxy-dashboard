@@ -39,6 +39,10 @@ import type {
   BucketState,
   PaperPayload,
 } from './types/paper';
+import {
+  getSavedAdminTokenForBase,
+  isAllowedBackendUrl,
+} from './utils/auth';
 
 type ThemeMode = 'dark' | 'light';
 
@@ -116,8 +120,9 @@ const DEFAULT_ACTIVE_CONFIG: ActiveConfigSummary = {
   tail_spike_min_ms: 100,
   tail_spike_max_ms: 250,
   clob_rtt_probe_enabled: true,
+  watchdog_enabled: false,
   watchdog_max_daily_drawdown_pct: 0.035,
-  watchdog_max_consec_losses: 4,
+  watchdog_max_consec_losses: 6,
   watchdog_consec_cooldown_mins: 60,
 };
 
@@ -490,6 +495,127 @@ export function App() {
     window.setTimeout(() => setRefreshingGate(false), 750);
   };
 
+  // Runtime Hard Watchdog switch (calls backend POST /api/watchdog/config)
+  const [wdToggling, setWdToggling] = useState(false);
+  const [wdToggleFeedback, setWdToggleFeedback] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const wdFeedbackTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (wdFeedbackTimerRef.current != null) {
+        window.clearTimeout(wdFeedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showWdFeedback = useCallback(
+    (kind: 'success' | 'error', text: string, ttlMs = 5000) => {
+      setWdToggleFeedback({ kind, text });
+      if (wdFeedbackTimerRef.current != null) {
+        window.clearTimeout(wdFeedbackTimerRef.current);
+      }
+      wdFeedbackTimerRef.current = window.setTimeout(() => {
+        setWdToggleFeedback(null);
+        wdFeedbackTimerRef.current = null;
+      }, ttlMs);
+    },
+    []
+  );
+
+  const handleToggleWatchdog = useCallback(
+    async (nextEnabled: boolean) => {
+      if (wdToggling) return;
+      const cleaned = apiBase.trim().replace(/\/+$/, '');
+      if (!cleaned || !isAllowedBackendUrl(cleaned)) {
+        showWdFeedback('error', '後端網址無效或非 HTTPS', 7000);
+        return;
+      }
+      setWdToggling(true);
+      setWdToggleFeedback(null);
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const tok = getSavedAdminTokenForBase(cleaned);
+        if (tok) headers['X-Admin-Token'] = tok;
+        const res = await fetch(`${cleaned}/api/watchdog/config`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ enabled: nextEnabled }),
+        });
+        if (res.status === 404) {
+          showWdFeedback(
+            'error',
+            '後端尚未部署 Watchdog 開關 API（請先 fly deploy）',
+            8000
+          );
+          return;
+        }
+        const json = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          showWdFeedback(
+            'error',
+            '需先喺「風控參數與 Discord 通知」填寫管理密碼（ADMIN_TOKEN）',
+            8000
+          );
+          return;
+        }
+        if (!res.ok || json.ok === false) {
+          showWdFeedback(
+            'error',
+            json.error || `切換失敗（HTTP ${res.status}）`,
+            7000
+          );
+          return;
+        }
+        setLiveData((prev) => {
+          if (!prev) return prev;
+          const updatedWd = json.watchdog
+            ? json.watchdog
+            : prev.watchdog
+              ? {
+                  ...prev.watchdog,
+                  enabled: nextEnabled,
+                  enabled_overridden: true,
+                  ...(nextEnabled
+                    ? {}
+                    : {
+                        kill_switch_active: false,
+                        trigger_reason: null,
+                        trigger_kind: null,
+                        triggered_at_ts: null,
+                      }),
+                }
+              : prev.watchdog;
+          return {
+            ...prev,
+            watchdog: updatedWd,
+            active_config: prev.active_config
+              ? { ...prev.active_config, watchdog_enabled: nextEnabled }
+              : prev.active_config,
+          };
+        });
+        showWdFeedback(
+          'success',
+          json.message ||
+            (nextEnabled ? 'Hard Watchdog 已啟用' : 'Hard Watchdog 已停用（不鎖倉）'),
+          4500
+        );
+        void fetchPaperSnapshot(cleaned);
+      } catch (err) {
+        showWdFeedback(
+          'error',
+          err instanceof Error ? err.message : '網路錯誤',
+          7000
+        );
+      } finally {
+        setWdToggling(false);
+      }
+    },
+    [apiBase, wdToggling, fetchPaperSnapshot, showWdFeedback]
+  );
+
   // Derived Plan C metrics strictly from live /paper.json (zero fabricated fallback numbers)
   const bankroll = liveData?.plan_c?.bankroll ?? null;
   const peakBankroll =
@@ -623,6 +749,10 @@ export function App() {
     : null;
   const fh = liveData?.feed_health ?? null;
   const wd = liveData?.watchdog ?? null;
+  const wdEnabled = wd
+    ? wd.enabled !== false
+    : cfg.watchdog_enabled !== false;
+  const wdLocked = Boolean(wd && wdEnabled && wd.kill_switch_active);
 
 
   return (
@@ -1180,45 +1310,81 @@ export function App() {
                   </div>
                 </button>
 
-                {/* Real Read-only Hard Watchdog Card */}
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('connections')}
-                  className="bento-card flex min-h-[68px] cursor-pointer flex-col items-start justify-center gap-1.5 px-4 py-3.5 text-left sm:px-5"
-                >
+                {/* Hard Watchdog Card with Live Toggle Switch */}
+                <div className="bento-card flex min-h-[68px] flex-col items-start justify-center gap-1.5 px-4 py-3.5 text-left sm:px-5">
                   <div className="flex w-full items-center justify-between gap-2">
-                    <span className="text-[12px] font-medium text-slate-500 dark:text-[#8B92A5]">
-                      Hard Watchdog
-                    </span>
-                    <span
-                      className={`flex h-7 w-7 items-center justify-center rounded-lg ${
-                        !wd
-                          ? 'bg-slate-900/[0.06] text-slate-400 dark:bg-white/[0.07]'
-                          : wd.kill_switch_active
-                            ? 'bg-rose-500 text-white shadow-[0_0_12px_rgba(244,63,94,0.35)]'
-                            : 'bg-[#10B981] text-white shadow-[0_0_12px_rgba(16,185,129,0.3)]'
-                      }`}
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('connections')}
+                      className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] font-medium text-slate-500 transition-colors hover:text-slate-800 dark:text-[#8B92A5] dark:hover:text-white"
                     >
-                      <Shield className="h-[15px] w-[15px]" strokeWidth={2} />
-                    </span>
+                      <span
+                        className={`flex h-5 w-5 items-center justify-center rounded-md ${
+                          !wd || !wdEnabled
+                            ? 'bg-slate-900/[0.06] text-slate-400 dark:bg-white/[0.07]'
+                            : wdLocked
+                              ? 'bg-rose-500 text-white shadow-[0_0_10px_rgba(244,63,94,0.35)]'
+                              : 'bg-[#10B981] text-white shadow-[0_0_10px_rgba(16,185,129,0.3)]'
+                        }`}
+                      >
+                        <Shield className="h-[12px] w-[12px]" strokeWidth={2.2} />
+                      </span>
+                      <span>Hard Watchdog</span>
+                    </button>
+                    <ToggleSwitch
+                      checked={Boolean(wd && wdEnabled)}
+                      disabled={!wd || wdToggling}
+                      onChange={(next) => {
+                        void handleToggleWatchdog(next);
+                      }}
+                      ariaLabel={
+                        wdEnabled
+                          ? '停用 Hard Watchdog 熔斷保護'
+                          : '啟用 Hard Watchdog 熔斷保護'
+                      }
+                      size="sm"
+                    />
                   </div>
-                  <div
-                    className={`text-[14.5px] font-bold ${
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('connections')}
+                    className={`cursor-pointer text-left text-[14.5px] font-bold ${
                       !wd
                         ? 'text-slate-400 dark:text-[#8B92A5]'
-                        : wd.kill_switch_active
-                          ? 'text-rose-500 dark:text-rose-400'
-                          : 'text-[#059669] dark:text-[#34D399]'
+                        : !wdEnabled
+                          ? 'text-slate-500 dark:text-[#9CA3AF]'
+                          : wdLocked
+                            ? 'text-rose-500 dark:text-rose-400'
+                            : 'text-[#059669] dark:text-[#34D399]'
                     }`}
                   >
-                    {!wd ? '待連線' : wd.kill_switch_active ? '已觸發熔斷' : '保護中'}
+                    {!wd
+                      ? '待連線'
+                      : wdToggling
+                        ? '切換中...'
+                        : !wdEnabled
+                          ? '已停用'
+                          : wdLocked
+                            ? '已觸發熔斷'
+                            : '保護中'}
+                  </button>
+                  <div
+                    className={`tabular-nums w-full truncate text-[11px] ${
+                      wdToggleFeedback
+                        ? wdToggleFeedback.kind === 'error'
+                          ? 'font-medium text-rose-500 dark:text-rose-300'
+                          : 'font-medium text-[#059669] dark:text-[#34D399]'
+                        : 'text-slate-500 dark:text-[#8B92A5]'
+                    }`}
+                    title={wdToggleFeedback?.text}
+                  >
+                    {wdToggleFeedback
+                      ? wdToggleFeedback.text
+                      : wd
+                        ? `連虧 ${wd.consecutive_losses} / ${wd.max_consec_losses ?? cfg.watchdog_max_consec_losses} · 回撤 ${(wd.daily_drawdown_pct * 100).toFixed(2)}%${!wdEnabled ? '（不鎖倉）' : ''}`
+                        : '連敗冷卻自動重置／手動解鎖'}
                   </div>
-                  <div className="tabular-nums text-[11px] text-slate-500 dark:text-[#8B92A5]">
-                    {wd
-                      ? `連虧 ${wd.consecutive_losses} / ${wd.max_consec_losses ?? cfg.watchdog_max_consec_losses} · 回撤 ${(wd.daily_drawdown_pct * 100).toFixed(2)}%`
-                      : '連敗冷卻自動重置／手動解鎖'}
-                  </div>
-                </button>
+                </div>
               </section>
 
               {/* Row 3: 4 Equal Columns */}
@@ -1661,6 +1827,11 @@ export function App() {
               onSaveApiBase={handleSaveApiBase}
               onRefresh={() => fetchPaperSnapshot(apiBase)}
               onToggleLiveSync={handleToggleLiveSync}
+              wdToggling={wdToggling}
+              wdToggleFeedback={wdToggleFeedback}
+              onToggleWatchdog={(next) => {
+                void handleToggleWatchdog(next);
+              }}
             />
           ) : activeTab === 'proxies' ? (
             <div className="flex flex-col gap-4">
@@ -1904,6 +2075,105 @@ export function App() {
             </div>
           ) : activeTab === 'config' ? (
             <div className="flex flex-col gap-4">
+              {/* Live Hard Watchdog Runtime Switch Card */}
+              <div className="bento-card flex flex-col gap-3 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <span
+                      className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                        !wd || !wdEnabled
+                          ? 'bg-slate-900/[0.06] text-slate-400 dark:bg-white/[0.08]'
+                          : wdLocked
+                            ? 'bg-rose-500 text-white shadow-[0_0_12px_rgba(244,63,94,0.35)]'
+                            : 'bg-[#10B981] text-white shadow-[0_0_12px_rgba(16,185,129,0.3)]'
+                      }`}
+                    >
+                      <Shield className="h-[18px] w-[18px]" strokeWidth={2} />
+                    </span>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-[15px] font-bold text-slate-900 dark:text-white">
+                          Hard Watchdog 熔斷開關
+                        </h2>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                            !wd
+                              ? 'bg-slate-900/[0.06] text-slate-500 dark:bg-white/[0.08] dark:text-[#9CA3AF]'
+                              : !wdEnabled
+                                ? 'bg-slate-900/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-[#CBD5E1]'
+                                : wdLocked
+                                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                                  : 'bg-[#10B981]/[0.14] text-[#059669] dark:text-[#34D399]'
+                          }`}
+                        >
+                          {!wd
+                            ? '後端未連線'
+                            : wdToggling
+                              ? '切換中...'
+                              : !wdEnabled
+                                ? '已停用（不鎖倉）'
+                                : wdLocked
+                                  ? '已觸發熔斷'
+                                  : '保護中'}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[12px] text-slate-500 dark:text-[#8B92A5]">
+                        即時寫入後端 SQLite 並跨重啟生效（不重置帳本、保留當日回撤與連虧統計）。停用時方案 C 不會被
+                        {' '}
+                        <code className="rounded bg-slate-900/[0.06] px-1 py-0.5 text-[11px] dark:bg-white/[0.08]">
+                          BLOCKED_WATCHDOG
+                        </code>
+                        {' '}
+                        攔截；開啟時上限為當日峰值回撤 ≥ {(cfg.watchdog_max_daily_drawdown_pct * 100).toFixed(1)}% 或連虧 ≥{' '}
+                        {wd?.max_consec_losses ?? cfg.watchdog_max_consec_losses} 輪。
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="text-[12.5px] font-semibold text-slate-600 dark:text-[#CBD5E1]">
+                      {wdEnabled ? '已開啟' : '已關閉'}
+                    </span>
+                    <ToggleSwitch
+                      checked={Boolean(wd && wdEnabled)}
+                      disabled={!wd || wdToggling}
+                      onChange={(next) => {
+                        void handleToggleWatchdog(next);
+                      }}
+                      ariaLabel="開關 Hard Watchdog 熔斷保護"
+                      size="md"
+                    />
+                  </div>
+                </div>
+                {wd && (
+                  <div className="tabular-nums flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
+                    <span>
+                      當日連虧：{wd.consecutive_losses} / {wd.max_consec_losses ?? cfg.watchdog_max_consec_losses}
+                    </span>
+                    <span>當日回撤：{(wd.daily_drawdown_pct * 100).toFixed(2)}%</span>
+                    {typeof wd.daily_peak_bankroll === 'number' && wd.daily_peak_bankroll > 0 && (
+                      <span>當日峰值：${wd.daily_peak_bankroll.toFixed(2)}</span>
+                    )}
+                    {wd.enabled_overridden && (
+                      <span className="text-[#2563EB] dark:text-[#60A5FA]">
+                        已由前端手動覆寫（重啟保留）
+                      </span>
+                    )}
+                  </div>
+                )}
+                {wdToggleFeedback && (
+                  <div
+                    role="status"
+                    className={`rounded-xl border px-3.5 py-2 text-[12px] font-medium ${
+                      wdToggleFeedback.kind === 'error'
+                        ? 'border-rose-500/25 bg-rose-500/10 text-rose-600 dark:text-rose-300'
+                        : 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {wdToggleFeedback.text}
+                  </div>
+                )}
+              </div>
+
               <DiscordSettingsPanel
                 key={apiBase}
                 apiBase={apiBase}
@@ -2032,7 +2302,9 @@ export function App() {
                     ],
                     [
                       'Hard Watchdog（持久化＋冷卻重置）',
-                      `當日峰值回撤 ≥ ${(cfg.watchdog_max_daily_drawdown_pct * 100).toFixed(1)}%（鎖至次日 UTC）或連虧 ≥ ${cfg.watchdog_max_consec_losses} 輪（冷卻 ${cfg.watchdog_consec_cooldown_mins ?? 60}m 自動重置）`,
+                      !wdEnabled
+                        ? '已停用（不鎖倉；可隨時於上方開關恢復，當日回撤與連虧統計持續記錄）'
+                        : `已啟用 · 當日峰值回撤 ≥ ${(cfg.watchdog_max_daily_drawdown_pct * 100).toFixed(1)}%（鎖至次日 UTC）或連虧 ≥ ${cfg.watchdog_max_consec_losses} 輪（冷卻 ${cfg.watchdog_consec_cooldown_mins ?? 60}m 自動重置）`,
                     ],
                     [
                       '帳本重置紀元',

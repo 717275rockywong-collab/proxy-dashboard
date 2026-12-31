@@ -16,6 +16,7 @@ import {
   getSavedAdminTokenForBase,
   isAllowedBackendUrl,
 } from '../utils/auth';
+import { ToggleSwitch } from './ToggleSwitch';
 
 export interface ShadowPaperPanelProps {
   apiBase: string;
@@ -27,6 +28,9 @@ export interface ShadowPaperPanelProps {
   onSaveApiBase: (url: string) => void;
   onRefresh: () => void;
   onToggleLiveSync: (enabled: boolean) => void;
+  wdToggling?: boolean;
+  wdToggleFeedback?: { kind: 'success' | 'error'; text: string } | null;
+  onToggleWatchdog?: (enabled: boolean) => void;
 }
 
 interface TradeSignalGroup {
@@ -409,6 +413,9 @@ export function ShadowPaperPanel({
   onSaveApiBase,
   onRefresh,
   onToggleLiveSync,
+  wdToggling = false,
+  wdToggleFeedback = null,
+  onToggleWatchdog,
 }: ShadowPaperPanelProps) {
   const [draftUrl, setDraftUrl] = useState<string>(apiBase);
   const [tradeFilter, setTradeFilter] = useState<'all' | 'filled' | 'blocked' | 'plan_c'>('all');
@@ -680,55 +687,89 @@ export function ShadowPaperPanel({
             </div>
 
             <div className="bento-card p-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                  Hard Watchdog（峰值回撤）
-                </div>
-                {data.watchdog?.kill_switch_active && (
-                  <button
-                    type="button"
-                    disabled={wdResetting}
-                    onClick={handleResetWatchdog}
-                    className="rounded-lg bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-600 transition hover:bg-rose-500/25 disabled:opacity-50 dark:text-rose-300"
-                  >
-                    {wdResetting ? '解鎖中...' : '手動重置'}
-                  </button>
-                )}
-              </div>
-              <div className="mt-1.5 text-[14px] font-semibold">
-                {data.watchdog?.kill_switch_active ? (
-                  <span className="text-rose-500">已鎖定熔斷</span>
-                ) : (
-                  <span className="text-[#059669] dark:text-[#34D399]">保護中</span>
-                )}
-              </div>
-              <div className="tabular-nums mt-1 text-[11px] text-slate-500 dark:text-[#8B92A5]">
-                連虧 {data.watchdog?.consecutive_losses ?? 0}
-                {typeof data.watchdog?.max_consec_losses === 'number'
-                  ? `/${data.watchdog.max_consec_losses}`
-                  : ''}{' '}
-                | 回撤 {((data.watchdog?.daily_drawdown_pct ?? 0) * 100).toFixed(2)}%
-                {typeof data.watchdog?.daily_peak_bankroll === 'number' &&
-                data.watchdog.daily_peak_bankroll > 0
-                  ? ` · 峰值 $${data.watchdog.daily_peak_bankroll.toFixed(2)}`
-                  : ''}
-              </div>
-              {data.watchdog?.kill_switch_active && data.watchdog.trigger_reason && (
-                <div className="mt-1 truncate text-[10.5px] text-rose-500/90 dark:text-rose-300/90" title={data.watchdog.trigger_reason}>
-                  {data.watchdog.trigger_reason}
-                  {wdCooldownLeftMins != null ? ` · 約 ${wdCooldownLeftMins}m 後自動解鎖` : ''}
-                </div>
-              )}
-              {!data.watchdog?.kill_switch_active && (data.watchdog?.auto_reset_count ?? 0) > 0 && (
-                <div className="mt-1 text-[10.5px] text-slate-400 dark:text-[#8B92A5]">
-                  本日自動冷卻重置 {data.watchdog?.auto_reset_count} 次
-                </div>
-              )}
-              {wdResetMsg && (
-                <div className="mt-1 text-[10.5px] text-slate-600 dark:text-[#CBD5E1]">
-                  {wdResetMsg}
-                </div>
-              )}
+              {(() => {
+                const wdEnabled = data.watchdog
+                  ? data.watchdog.enabled !== false
+                  : data.active_config?.watchdog_enabled !== false;
+                const wdLocked = wdEnabled && Boolean(data.watchdog?.kill_switch_active);
+                return (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
+                        Hard Watchdog（峰值回撤）
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {wdLocked && (
+                          <button
+                            type="button"
+                            disabled={wdResetting}
+                            onClick={handleResetWatchdog}
+                            className="rounded-lg bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-600 transition hover:bg-rose-500/25 disabled:opacity-50 dark:text-rose-300"
+                          >
+                            {wdResetting ? '解鎖中...' : '手動重置'}
+                          </button>
+                        )}
+                        {onToggleWatchdog && (
+                          <ToggleSwitch
+                            checked={wdEnabled}
+                            disabled={!data.watchdog || wdToggling}
+                            onChange={onToggleWatchdog}
+                            ariaLabel={wdEnabled ? '停用 Hard Watchdog' : '啟用 Hard Watchdog'}
+                            size="sm"
+                          />
+                        )}
+                      </div>
+                    </div>
+                    <div className="mt-1.5 text-[14px] font-semibold">
+                      {!wdEnabled ? (
+                        <span className="text-slate-500 dark:text-[#9CA3AF]">已停用（不鎖倉）</span>
+                      ) : wdLocked ? (
+                        <span className="text-rose-500">已鎖定熔斷</span>
+                      ) : (
+                        <span className="text-[#059669] dark:text-[#34D399]">保護中</span>
+                      )}
+                    </div>
+                    <div className="tabular-nums mt-1 text-[11px] text-slate-500 dark:text-[#8B92A5]">
+                      連虧 {data.watchdog?.consecutive_losses ?? 0}
+                      {typeof data.watchdog?.max_consec_losses === 'number'
+                        ? `/${data.watchdog.max_consec_losses}`
+                        : ''}{' '}
+                      | 回撤 {((data.watchdog?.daily_drawdown_pct ?? 0) * 100).toFixed(2)}%
+                      {typeof data.watchdog?.daily_peak_bankroll === 'number' &&
+                      data.watchdog.daily_peak_bankroll > 0
+                        ? ` · 峰值 $${data.watchdog.daily_peak_bankroll.toFixed(2)}`
+                        : ''}
+                    </div>
+                    {wdLocked && data.watchdog?.trigger_reason && (
+                      <div className="mt-1 truncate text-[10.5px] text-rose-500/90 dark:text-rose-300/90" title={data.watchdog.trigger_reason}>
+                        {data.watchdog.trigger_reason}
+                        {wdCooldownLeftMins != null ? ` · 約 ${wdCooldownLeftMins}m 後自動解鎖` : ''}
+                      </div>
+                    )}
+                    {wdEnabled && !wdLocked && (data.watchdog?.auto_reset_count ?? 0) > 0 && (
+                      <div className="mt-1 text-[10.5px] text-slate-400 dark:text-[#8B92A5]">
+                        本日自動冷卻重置 {data.watchdog?.auto_reset_count} 次
+                      </div>
+                    )}
+                    {wdToggleFeedback && (
+                      <div
+                        className={`mt-1 text-[10.5px] font-medium ${
+                          wdToggleFeedback.kind === 'error'
+                            ? 'text-rose-500 dark:text-rose-300'
+                            : 'text-[#059669] dark:text-[#34D399]'
+                        }`}
+                      >
+                        {wdToggleFeedback.text}
+                      </div>
+                    )}
+                    {wdResetMsg && (
+                      <div className="mt-1 text-[10.5px] text-slate-600 dark:text-[#CBD5E1]">
+                        {wdResetMsg}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </div>
 
             <div className="bento-card p-4">
