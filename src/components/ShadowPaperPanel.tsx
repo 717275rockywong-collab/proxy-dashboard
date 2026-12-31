@@ -475,8 +475,16 @@ export function ShadowPaperPanel({
           <span className="rounded-full border border-slate-900/[0.08] bg-slate-900/[0.04] px-2.5 py-0.5 text-[11.5px] text-slate-600 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-[#CBD5E1]">
             方案 B：對照帳本
           </span>
-          <span className="rounded-full border border-[#14B8A6]/25 bg-[#14B8A6]/[0.1] px-2.5 py-0.5 text-[11.5px] font-medium text-[#0D9488] dark:text-[#2DD4BF]">
-            Maker：Post-Only 加固掛單（T≤{Math.round(data?.active_config?.maker_max_secs ?? 40)}s · ≥{((data?.active_config?.maker_min_margin ?? 0.05) * 100).toFixed(1)}¢折讓 · ${(data?.active_config?.maker_price_min ?? 0.72).toFixed(2)}–${(data?.active_config?.maker_price_max ?? 0.80).toFixed(2)}）
+          <span
+            className={`rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium ${
+              data?.active_config?.maker_enabled === false
+                ? 'border-slate-900/[0.08] bg-slate-900/[0.04] text-slate-500 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-[#8B92A5]'
+                : 'border-[#14B8A6]/25 bg-[#14B8A6]/[0.1] text-[#0D9488] dark:text-[#2DD4BF]'
+            }`}
+          >
+            {data?.active_config?.maker_enabled === false
+              ? 'Maker：已停用（保留歷史紀錄）'
+              : `Maker：Post-Only 雙邊掛單（≥${Math.round((data?.active_config?.maker_min_spread ?? 0.04) * 100)}¢ 價差 · T≤${Math.round(data?.active_config?.maker_max_secs ?? 260)}s）`}
           </span>
           <span className="rounded-full border border-amber-500/20 bg-amber-500/[0.1] px-2.5 py-0.5 text-[11.5px] text-amber-700 dark:text-amber-300">
             純探針：僅訊號被攔截時記錄
@@ -490,20 +498,20 @@ export function ShadowPaperPanel({
               }`}
             >
               {data.strategy_version.includes('v10')
-                ? `後端已升至 v10-perp (${(data.active_config?.market_asset ?? 'eth').toUpperCase()} 5m · Perp護欄 + 雙邊≥${Math.round((data.active_config?.maker_min_spread ?? 0.03) * 100)}¢ Maker)${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                ? `${data.strategy_version} (${(data.active_config?.market_asset ?? 'eth').toUpperCase()} 5m · Perp護欄${data.active_config?.maker_enabled === false ? ' · 純 Taker' : ` · 雙邊≥${Math.round((data.active_config?.maker_min_spread ?? 0.04) * 100)}¢ Maker`})${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
                 : data.strategy_version.includes('v9')
-                  ? `後端運行 v9-eth5m（可升 v10-perp）${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                  ? `後端運行 v9-eth5m（可升 v10）${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
                   : data.strategy_version.includes('twap5')
-                  ? `後端運行 v8-twap5（可升 v9-eth5m）${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
-                  : data.strategy_version.includes('mhvol')
-                    ? `後端運行 v8-mhvol（可升 v9-eth5m）${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
-                    : data.strategy_version.includes('v8')
-                      ? `後端運行 v8${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
-                      : data.strategy_version.includes('v7')
-                        ? '後端運行 v7（待升 v9）'
-                        : data.strategy_version.includes('v6')
-                          ? '後端運行 v6（待升 v9）'
-                          : `後端舊版 (${data.strategy_version})`}
+                    ? `後端運行 v8-twap5（可升 v9-eth5m）${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                    : data.strategy_version.includes('mhvol')
+                      ? `後端運行 v8-mhvol（可升 v9-eth5m）${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                      : data.strategy_version.includes('v8')
+                        ? `後端運行 v8${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                        : data.strategy_version.includes('v7')
+                          ? '後端運行 v7（待升 v9）'
+                          : data.strategy_version.includes('v6')
+                            ? '後端運行 v6（待升 v9）'
+                            : `後端舊版 (${data.strategy_version})`}
             </span>
           )}
         </div>
@@ -808,6 +816,35 @@ export function ShadowPaperPanel({
                     },
                   ]
                 : []),
+              ...(c.brier_model != null || b.brier_model != null
+                ? [
+                    {
+                      label: 'Brier（模型 / 盤口 / 差）',
+                      valC:
+                        c.brier_model != null
+                          ? `${c.brier_model.toFixed(4)} / ${c.brier_market != null ? c.brier_market.toFixed(4) : '--'}${c.brier_edge != null ? ` (${c.brier_edge >= 0 ? '+' : ''}${c.brier_edge.toFixed(4)})` : ''}`
+                          : '--',
+                      valB:
+                        b.brier_model != null
+                          ? `${b.brier_model.toFixed(4)} / ${b.brier_market != null ? b.brier_market.toFixed(4) : '--'}${b.brier_edge != null ? ` (${b.brier_edge >= 0 ? '+' : ''}${b.brier_edge.toFixed(4)})` : ''}`
+                          : '--',
+                      valM:
+                        m?.brier_model != null
+                          ? `${m.brier_model.toFixed(4)} / ${m.brier_market != null ? m.brier_market.toFixed(4) : '--'}${m.brier_edge != null ? ` (${m.brier_edge >= 0 ? '+' : ''}${m.brier_edge.toFixed(4)})` : ''}`
+                          : '--',
+                    },
+                  ]
+                : []),
+              ...(c.t_stat != null || b.t_stat != null
+                ? [
+                    {
+                      label: '統計顯著性 (t-stat)',
+                      valC: c.t_stat != null ? `${c.t_stat >= 0 ? '+' : ''}${c.t_stat.toFixed(2)}` : '--',
+                      valB: b.t_stat != null ? `${b.t_stat >= 0 ? '+' : ''}${b.t_stat.toFixed(2)}` : '--',
+                      valM: m?.t_stat != null ? `${m.t_stat >= 0 ? '+' : ''}${m.t_stat.toFixed(2)}` : '--',
+                    },
+                  ]
+                : []),
               {
                 label: '逆向選擇中招率',
                 valC: `${c.adverse_selection_rate_pct.toFixed(1)}%`,
@@ -841,10 +878,13 @@ export function ShadowPaperPanel({
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-[15px] font-semibold text-slate-900 dark:text-white">
-                      方案 C（主帳本）vs 方案 B（Taker 對照）vs Maker（Post-Only 掛單對照）
+                      方案 C（主帳本）vs 方案 B（Taker 對照）vs Maker（{data.active_config?.maker_enabled === false ? '已停用 · 歷史紀錄' : 'Post-Only 掛單對照'}）
                     </h2>
                     <p className="mt-0.5 text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                      三個帳本共用同一套影子引擎（{data.strategy_version ?? 'plan-c-v8-v6opt'}）：方案 B 作無軟封禁／熔斷對照；Maker 模擬 0% 費＋{Math.round((data.active_config?.maker_rebate_rate ?? 0.2) * 100)}% 返佣、限最後 {Math.round(data.active_config?.maker_max_secs ?? 50)}s 且 p_true ≥ {Math.round((data.active_config?.maker_min_p_true ?? 0.68) * 100)}%／折讓 ≥ {((data.active_config?.maker_min_margin ?? 0.065) * 100).toFixed(1)}¢／上限 ${(data.active_config?.maker_price_max ?? 0.76).toFixed(2)} 並嚴格跌穿先成交（含 CEX 領先撤單與三段式 {data.active_config?.latency_min_ms ?? 150}–{data.active_config?.latency_max_ms ?? 650}ms 延遲模擬）。
+                      三個帳本共用同一套唯讀影子引擎（{data.strategy_version ?? 'plan-c-v10.5-obs'}）：方案 B 作無軟封禁／熔斷對照；
+                      {data.active_config?.maker_enabled === false
+                        ? ' Maker 被動報價目前已停用，只保留 SQLite 歷史紀錄供回顧（唔再產生報價或混入延遲統計）。'
+                        : ` Maker 模擬 0% 費＋${Math.round((data.active_config?.maker_rebate_rate ?? 0.2) * 100)}% 返佣、雙邊價差≥${Math.round((data.active_config?.maker_min_spread ?? 0.04) * 100)}¢ 並嚴格跌穿先成交（含 Perp 撤單與三段式延遲）。`}
                       {data.probe
                         ? ` 純探針目前紀錄 ${data.probe.total_signals} 筆（成交 ${data.probe.filled_trades}）。`
                         : ''}
@@ -1161,8 +1201,10 @@ export function ShadowPaperPanel({
                                         ? '待結算'
                                         : '未成交'}
                                   </td>
-                                  <td className={`whitespace-nowrap py-2 pr-3 text-[11.5px] ${attrMeta.className}`}>
-                                    {attrMeta.label}
+                                  <td className={`whitespace-nowrap py-2 pr-3 text-[11.5px] ${attrMeta.className}`} title={row.skip_reason ?? undefined}>
+                                    {row.skip_reason && row.fill_status !== 'FILLED'
+                                      ? row.skip_reason
+                                      : attrMeta.label}
                                   </td>
                                   <td className="max-w-[140px] truncate py-2 text-[11px] text-slate-400 dark:text-[#8B92A5]" title={row.trade_uid}>
                                     {row.trade_uid}
@@ -1183,21 +1225,23 @@ export function ShadowPaperPanel({
           {/* Post-Only Maker Shadow Ledger Recent Trades */}
           {(() => {
             const makerMaxSecs = Math.round(data.active_config?.maker_max_secs ?? 40);
-            const makerMinP = Math.round((data.active_config?.maker_min_p_true ?? 0.76) * 100);
-            const makerMarginCents = ((data.active_config?.maker_min_margin ?? 0.05) * 100).toFixed(1);
             const makerPriceMin = (data.active_config?.maker_price_min ?? 0.72).toFixed(2);
             const makerPriceMax = (data.active_config?.maker_price_max ?? 0.8).toFixed(2);
             const makerRebatePct = Math.round((data.active_config?.maker_rebate_rate ?? 0.2) * 100);
+            const makerEnabled = data.active_config?.maker_enabled !== false;
+            const makerMinSpreadCents = Math.round((data.active_config?.maker_min_spread ?? 0.04) * 100);
             const makerRows = data.recent_maker_trades ?? [];
             return (
           <div className="bento-card p-5">
             <div className="mb-3 flex flex-wrap items-start justify-between gap-2.5">
               <div>
                 <h2 className="text-[15px] font-semibold text-slate-900 dark:text-white">
-                  Maker（Post-Only 掛單對照）近期模擬紀錄
+                  Maker（Post-Only 掛單{makerEnabled ? '對照' : ' · 已停用'}）近期{makerEnabled ? '模擬' : '歷史'}紀錄
                 </h2>
                 <p className="mt-0.5 text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                  獨立讀取 /paper.json 嘅 recent_maker_trades（0% 費＋{makerRebatePct}% 返佣，限 T≤{makerMaxSecs}s、p≥{makerMinP}%、≥{makerMarginCents}¢ 折讓、區間 ${makerPriceMin}–${makerPriceMax} 並嚴格跌穿先成交，唔會混入主帳本）。
+                  {makerEnabled
+                    ? `獨立讀取 /paper.json 嘅 recent_maker_trades（0% 費＋${makerRebatePct}% 返佣，雙邊價差≥${makerMinSpreadCents}¢、區間 $${makerPriceMin}–$${makerPriceMax}、T≤${makerMaxSecs}s 並嚴格跌穿先成交）。`
+                    : `Maker 被動報價已停用，以下為保留於 SQLite 嘅歷史模擬紀錄（0% 費＋${makerRebatePct}% 返佣；可透過 ?maker_limit= 查詢最多 2000 筆）。`}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1224,7 +1268,9 @@ export function ShadowPaperPanel({
 
             {makerRows.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-900/[0.1] px-4 py-5 text-center text-[13px] text-slate-500 dark:border-white/[0.1] dark:text-[#8B92A5]">
-                暫無 Maker Post-Only 模擬紀錄（僅於最後 {makerMaxSecs}s、p_true ≥ {makerMinP}%、上限 ${makerPriceMax} 且折讓 ≥ {makerMarginCents}¢ 並嚴格跌穿限價掛單先會成交）。
+                {makerEnabled
+                  ? `暫無 Maker Post-Only 模擬紀錄（雙邊價差≥${makerMinSpreadCents}¢、區間 $${makerPriceMin}–$${makerPriceMax}、T≤${makerMaxSecs}s 並嚴格跌穿限價先成交）。`
+                  : 'Maker 被動報價目前已停用，且未有歷史紀錄。'}
               </div>
             ) : (
               <>

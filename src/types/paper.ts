@@ -25,6 +25,10 @@ export interface LedgerMetrics {
   avg_pred_prob_pct: number;
   calibration_error_pct: number;
   binned_ece_pct?: number;
+  brier_model?: number | null;
+  brier_market?: number | null;
+  brier_edge?: number | null;
+  t_stat?: number | null;
   adverse_selection_count: number;
   adverse_selection_rate_pct: number;
 }
@@ -56,6 +60,13 @@ export interface RecentTradeRow {
   attribution?: string | null;
   signal_ts: number;
   latency_ms?: number | null;
+  skip_reason?: string | null;
+  best_ask_at_sig?: number | null;
+  p_true_at_fill?: number | null;
+  realized_slippage?: number | null;
+  taker_fee?: number | null;
+  shares?: number | null;
+  notional_usd?: number | null;
 }
 
 export interface SystemEventRow {
@@ -157,6 +168,7 @@ export interface ActiveConfigSummary {
   max_exposure_pct: number;
   max_value_exposure_pct: number;
   max_high_price_exposure_pct: number;
+  maker_enabled?: boolean;
   maker_min_margin: number;
   maker_max_secs: number;
   maker_min_p_true: number;

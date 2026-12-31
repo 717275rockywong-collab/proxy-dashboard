@@ -815,33 +815,41 @@ export function App() {
                             title={
                               backendVersion
                                 ? `${backendVersion}${backendEpoch ? ` (${backendEpoch})` : ''}`
-                                : '尚未連線後端（顯示 v10-perp 基準）'
+                                : '尚未連線後端（顯示 v10 Taker 基準）'
                             }
                           >
                             {!backendVersion
-                              ? 'v10-perp 基準'
-                              : backendVersion.includes('v10')
-                                ? 'v10-perp 雙邊護欄版'
-                                : isBackendV9
-                                  ? 'v9-eth5m（可升 v10）'
-                                : backendVersion.includes('twap5')
-                                  ? 'v8-twap5（可升 v9）'
-                                  : isBackendV6Opt
-                                    ? 'v6-opt 優化版'
-                                    : isBackendV8
-                                      ? 'v8'
-                                      : isBackendV7
-                                        ? 'v7'
-                                        : isBackendV6
-                                          ? 'v6'
-                                          : backendVersion}
+                              ? 'v10 Taker 基準'
+                              : backendVersion.includes('v10.5')
+                                ? 'v10.5-obs · 純 Taker'
+                                : backendVersion.includes('v10.4')
+                                  ? 'v10.4-taker · 純 Taker'
+                                  : backendVersion.includes('v10')
+                                    ? liveData?.active_config?.maker_enabled === false
+                                      ? 'v10 純 Taker（Maker 停用）'
+                                      : 'v10-perp 雙邊護欄版'
+                                    : isBackendV9
+                                      ? 'v9-eth5m（可升 v10）'
+                                      : backendVersion.includes('twap5')
+                                        ? 'v8-twap5（可升 v9）'
+                                        : isBackendV6Opt
+                                          ? 'v6-opt 優化版'
+                                          : isBackendV8
+                                            ? 'v8'
+                                            : isBackendV7
+                                              ? 'v7'
+                                              : isBackendV6
+                                                ? 'v6'
+                                                : backendVersion}
                           </span>
                           <span className="rounded-md border border-slate-900/[0.06] bg-slate-900/[0.04] px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]">
                             唯讀影子
                           </span>
                         </div>
                         <p className="mt-1 text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                          單一影子引擎：方案 C 為主帳本，6 個狀態桶屬其內部分類，並平行對照加固 Post-Only Maker。
+                          {liveData?.active_config?.maker_enabled === false
+                            ? '單一影子引擎：方案 C 為主帳本（Perp 護欄 Taker），6 個狀態桶屬內部分類；Maker 被動掛單已停用並保留歷史。'
+                            : '單一影子引擎：方案 C 為主帳本，6 個狀態桶屬其內部分類，並平行對照 Post-Only Maker。'}
                         </p>
                       </div>
                     </div>
@@ -1047,8 +1055,16 @@ export function App() {
                     <span className="inline-flex items-center rounded-full border border-slate-900/[0.08] bg-slate-900/[0.04] px-3 py-1 text-[12px] font-medium text-slate-600 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-[#CBD5E1]">
                       方案 B · 對照帳本（無軟封禁）
                     </span>
-                    <span className="inline-flex items-center rounded-full border border-[#14B8A6]/25 bg-[#14B8A6]/[0.1] px-3 py-1 text-[12px] font-medium text-[#0D9488] dark:text-[#2DD4BF]">
-                      Maker · Post-Only 掛單對照
+                    <span
+                      className={`inline-flex items-center rounded-full border px-3 py-1 text-[12px] font-medium ${
+                        liveData?.active_config?.maker_enabled === false
+                          ? 'border-slate-900/[0.08] bg-slate-900/[0.04] text-slate-500 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-[#8B92A5]'
+                          : 'border-[#14B8A6]/25 bg-[#14B8A6]/[0.1] text-[#0D9488] dark:text-[#2DD4BF]'
+                      }`}
+                    >
+                      {liveData?.active_config?.maker_enabled === false
+                        ? 'Maker · 已停用（保留歷史）'
+                        : 'Maker · Post-Only 掛單對照'}
                     </span>
                     <span className="inline-flex items-center rounded-full border border-amber-500/20 bg-amber-500/[0.1] px-3 py-1 text-[12px] font-medium text-amber-700 dark:text-amber-300">
                       純探針 · 僅訊號被攔截時記錄
