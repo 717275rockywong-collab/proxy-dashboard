@@ -143,29 +143,35 @@ export interface ExecutionLatencyTelemetry {
 
 export interface ExtraAssetSummary {
   asset: string;
-  window_id?: string | null;
+  healthy?: boolean;
   spot_mid?: number | null;
+  spot_spread?: number | null;
+  sigma_ewma?: number | null;
+  vol_quantile?: number | null;
+  window_id?: string | null;
   strike_k?: number | null;
   official_strike_locked?: boolean;
+  time_remaining_s?: number | null;
   up_best_ask?: number | null;
   down_best_ask?: number | null;
-  up_p_fair?: number | null;
-  dn_p_fair?: number | null;
-  up_ev?: number | null;
-  dn_ev?: number | null;
-  status_reason?: string | null;
-  binance_ok?: boolean;
-  polymarket_ok?: boolean;
+  last_eval?: EvalTelemetry | null;
 }
 
 export interface LiveExecutionStatusSummary {
   enabled: boolean;
   armed?: boolean;
+  mode?: string;
+  disarm_reason?: string | null;
   wallet_masked?: string | null;
-  daily_notional_usd?: number;
+  max_order_usd?: number;
+  max_daily_loss_usd?: number;
   daily_realized_pnl_usd?: number;
-  open_orders?: number;
+  open_exposure_usd?: number;
   ambiguous_count?: number;
+  submitted_count?: number;
+  filled_count?: number;
+  rejected_count?: number;
+  skipped_count?: number;
   last_error?: string | null;
 }
 

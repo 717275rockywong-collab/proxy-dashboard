@@ -935,60 +935,61 @@ export function ShadowPaperPanel({
           {/* Extra Assets Live Strip (4-asset multi-market support) */}
           {data.extra_assets && data.extra_assets.length > 0 && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              {data.extra_assets.map((ea) => (
-                <div key={ea.asset} className="bento-card flex flex-col gap-1.5 p-3.5 text-[12px]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-900 dark:text-white">
-                      {ea.asset.toUpperCase()}-UpDown-5m
-                    </span>
-                    <span className="flex items-center gap-1 text-[10.5px] font-medium">
-                      <span
-                        className={`rounded px-1.5 py-0.5 ${
-                          ea.binance_ok
-                            ? 'bg-[#10B981]/12 text-[#059669] dark:text-[#34D399]'
-                            : 'bg-slate-900/[0.06] text-slate-500 dark:bg-white/[0.08] dark:text-[#9CA3AF]'
-                        }`}
-                      >
-                        BN
+              {data.extra_assets.map((ea) => {
+                const statusReason = ea.last_eval?.status_reason ?? null;
+                return (
+                  <div key={ea.asset} className="bento-card flex flex-col gap-1.5 p-3.5 text-[12px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {ea.asset.toUpperCase()}-UpDown-5m
                       </span>
-                      <span
-                        className={`rounded px-1.5 py-0.5 ${
-                          ea.polymarket_ok
-                            ? 'bg-[#10B981]/12 text-[#059669] dark:text-[#34D399]'
-                            : 'bg-slate-900/[0.06] text-slate-500 dark:bg-white/[0.08] dark:text-[#9CA3AF]'
-                        }`}
-                      >
-                        PM
+                      <span className="flex items-center gap-1 text-[10.5px] font-medium">
+                        {ea.official_strike_locked && (
+                          <span className="rounded bg-[#3B82F6]/12 px-1.5 py-0.5 text-[#2563EB] dark:text-[#60A5FA]">
+                            官方 K
+                          </span>
+                        )}
+                        <span
+                          className={`rounded px-1.5 py-0.5 ${
+                            ea.healthy
+                              ? 'bg-[#10B981]/12 text-[#059669] dark:text-[#34D399]'
+                              : ea.healthy === false
+                                ? 'bg-rose-500/12 text-rose-500'
+                                : 'bg-slate-900/[0.06] text-slate-500 dark:bg-white/[0.08] dark:text-[#9CA3AF]'
+                          }`}
+                        >
+                          {ea.healthy ? '正常' : ea.healthy === false ? '異常' : '--'}
+                        </span>
                       </span>
-                    </span>
-                  </div>
-                  <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-slate-600 dark:text-[#CBD5E1]">
-                    <span>
-                      S_t{' '}
-                      {typeof ea.spot_mid === 'number' && Number.isFinite(ea.spot_mid) && ea.spot_mid > 0
-                        ? `$${ea.spot_mid.toFixed(ea.spot_mid < 10 ? 4 : 2)}`
-                        : '--'}
-                    </span>
-                    <span>
-                      K{' '}
-                      {typeof ea.strike_k === 'number' && Number.isFinite(ea.strike_k) && ea.strike_k > 0
-                        ? `$${ea.strike_k.toFixed(ea.strike_k < 10 ? 4 : 2)}`
-                        : '--'}
-                    </span>
-                  </div>
-                  <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-[#8B92A5]">
-                    <span>
-                      UP {ea.up_best_ask != null ? `$${fmtFixed(ea.up_best_ask, 2)}` : '--'} / DN{' '}
-                      {ea.down_best_ask != null ? `$${fmtFixed(ea.down_best_ask, 2)}` : '--'}
-                    </span>
-                    {ea.status_reason && (
-                      <span className="max-w-[130px] truncate" title={ea.status_reason}>
-                        {ea.status_reason}
+                    </div>
+                    <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-slate-600 dark:text-[#CBD5E1]">
+                      <span>
+                        S_t{' '}
+                        {typeof ea.spot_mid === 'number' && Number.isFinite(ea.spot_mid) && ea.spot_mid > 0
+                          ? `$${ea.spot_mid.toFixed(ea.spot_mid < 10 ? 4 : 2)}`
+                          : '--'}
                       </span>
-                    )}
+                      <span>
+                        K{' '}
+                        {typeof ea.strike_k === 'number' && Number.isFinite(ea.strike_k) && ea.strike_k > 0
+                          ? `$${ea.strike_k.toFixed(ea.strike_k < 10 ? 4 : 2)}`
+                          : '--'}
+                      </span>
+                    </div>
+                    <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-[#8B92A5]">
+                      <span>
+                        UP {ea.up_best_ask != null ? `$${fmtFixed(ea.up_best_ask, 2)}` : '--'} / DN{' '}
+                        {ea.down_best_ask != null ? `$${fmtFixed(ea.down_best_ask, 2)}` : '--'}
+                      </span>
+                      {statusReason && (
+                        <span className="max-w-[140px] truncate" title={statusReason}>
+                          {statusReason}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 

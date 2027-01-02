@@ -1097,8 +1097,16 @@ export function App() {
                                               ? 'v6'
                                               : backendVersion}
                           </span>
-                          <span className="rounded-md border border-slate-900/[0.06] bg-slate-900/[0.04] px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]">
-                            {liveData?.mode === 'LIVE_TRADING' ? '實盤模式' : '唯讀影子'}
+                          <span
+                            className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                              liveData?.mode && liveData.mode !== 'SHADOW_READ_ONLY'
+                                ? 'border-amber-500/30 bg-amber-500/[0.14] text-amber-700 dark:text-amber-300'
+                                : 'border-slate-900/[0.06] bg-slate-900/[0.04] text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]'
+                            }`}
+                          >
+                            {!liveData?.mode || liveData.mode === 'SHADOW_READ_ONLY'
+                              ? '唯讀影子'
+                              : liveData.mode}
                           </span>
                         </div>
                         <p className="mt-1 text-[12px] text-slate-500 dark:text-[#8B92A5]">
