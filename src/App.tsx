@@ -43,6 +43,14 @@ import {
   getSavedAdminTokenForBase,
   isAllowedBackendUrl,
 } from './utils/auth';
+import {
+  formatFeePct,
+  formatSignedPct,
+  isModernTwapBackend,
+  mergeActiveConfig,
+  parseBackendMajorVersion,
+  parseBackendVersionLabel,
+} from './utils/format';
 
 type ThemeMode = 'dark' | 'light';
 
@@ -67,34 +75,45 @@ const TAB_TITLES: Record<NavTabId, string> = {
   tools: 'Platt 離線校準',
 };
 
-// Fallback parameters matching current v10 ETH 5m defaults when backend is offline
+// Fallback parameters matching current v12.5 4-asset TWAP60 lock-in defaults when backend is offline
 const DEFAULT_ACTIVE_CONFIG: ActiveConfigSummary = {
   market_asset: 'eth',
+  extra_market_assets: ['btc', 'sol', 'xrp'],
   taker_fee_rate: 0.01,
-  window_min_secs: 26,
-  window_max_secs: 200,
-  price_min: 0.3,
-  price_max: 0.75,
-  high_price_max_secs: 45,
+  window_min_secs: 20,
+  window_max_secs: 60,
+  price_min: 0.9,
+  price_max: 0.96,
+  high_price_max_secs: 60,
   student_t_df: 5.0,
   student_t_scale_mode: 'iqr',
+  pricing_dist: 'normal',
+  vol_model: 'short_term',
+  sigma_min: 0.000025,
   har_rv_floor: false,
-  oracle_noise_usd: 0.08,
-  oracle_noise_bps: 0.8,
-  base_edge: 0.04,
-  pre_twap_min_edge: 0.04,
-  value_min_edge: 0.04,
+  oracle_noise_usd: 0.04,
+  oracle_noise_bps: 0.35,
+  base_edge: 0.01,
+  pre_twap_min_edge: 0.01,
+  value_min_edge: 0.01,
   min_roi_pct: 0.0,
-  market_prior_alpha: 0.45,
-  max_model_market_divergence: 0.15,
-  max_ask_drop_2s: 0.04,
+  market_prior_alpha: 1.0,
+  market_prior_mode: 'logit',
+  max_model_market_divergence: 0.2,
+  max_entry_spread: 0.06,
+  entry_confirm_secs: 1.0,
+  entry_min_obi: -0.75,
+  entry_obi_min_depth: 10.0,
+  max_ask_drop_2s: 0.2,
   max_adverse_fill_drop: 0.03,
   max_adverse_fill_slippage: 0.04,
   vol_shock_ratio_max: 2.2,
   kelly_multiplier: 0.15,
-  max_exposure_pct: 0.008,
-  max_value_exposure_pct: 0.008,
-  max_high_price_exposure_pct: 0.006,
+  max_exposure_pct: 0.015,
+  max_value_exposure_pct: 0.015,
+  max_high_price_exposure_pct: 0.015,
+  max_bucket_exposure_pct: 0.015,
+  max_trades_per_bucket: 1,
   maker_enabled: false,
   maker_min_margin: 0.055,
   maker_max_secs: 260,
@@ -124,6 +143,7 @@ const DEFAULT_ACTIVE_CONFIG: ActiveConfigSummary = {
   watchdog_max_daily_drawdown_pct: 0.035,
   watchdog_max_consec_losses: 6,
   watchdog_consec_cooldown_mins: 60,
+  live_trading_enabled: false,
 };
 
 function getInitialTheme(): ThemeMode {
@@ -161,6 +181,10 @@ export function App() {
   const [apiLoading, setApiLoading] = useState<boolean>(false);
   const [lastUpdatedTs, setLastUpdatedTs] = useState<number | null>(null);
   const requestIdRef = useRef(0);
+  const apiBaseRef = useRef(apiBase);
+  useEffect(() => {
+    apiBaseRef.current = apiBase;
+  }, [apiBase]);
   const lastEvalTsRef = useRef<number | null>(null);
   const lastWindowIdRef = useRef<string | null>(null);
   const latestRemainingRef = useRef<number | null>(null);
@@ -215,6 +239,11 @@ export function App() {
       setUpSeries([]);
       setDownSeries([]);
       setTrendData([]);
+      return;
+    }
+    if (!isAllowedBackendUrl(cleaned)) {
+      setApiError('後端網址無效或非 HTTPS');
+      setApiLoading(false);
       return;
     }
 
@@ -334,6 +363,10 @@ export function App() {
   const handleSaveApiBase = useCallback(
     (url: string) => {
       const cleaned = url.trim().replace(/\/+$/, '');
+      if (cleaned && !isAllowedBackendUrl(cleaned)) {
+        setApiError('後端網址必須使用 https://（本機測試可允許 http://localhost 或 http://127.0.0.1）');
+        return;
+      }
       requestIdRef.current += 1;
       activeAbortRef.current?.abort();
       activeAbortRef.current = null;
@@ -347,6 +380,7 @@ export function App() {
       setLiveData(null);
       setApiError(null);
       setApiLoading(false);
+      setLastUpdatedTs(null);
       setApiBase(cleaned);
       try {
         window.localStorage.setItem('shadow_api_url', cleaned);
@@ -502,12 +536,18 @@ export function App() {
     text: string;
   } | null>(null);
   const wdFeedbackTimerRef = useRef<number | null>(null);
+  const wdAbortRef = useRef<AbortController | null>(null);
+  const wdTimeoutRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (wdFeedbackTimerRef.current != null) {
         window.clearTimeout(wdFeedbackTimerRef.current);
       }
+      if (wdTimeoutRef.current != null) {
+        window.clearTimeout(wdTimeoutRef.current);
+      }
+      wdAbortRef.current?.abort();
     };
   }, []);
 
@@ -533,6 +573,17 @@ export function App() {
         showWdFeedback('error', '後端網址無效或非 HTTPS', 7000);
         return;
       }
+      if (wdTimeoutRef.current != null) {
+        window.clearTimeout(wdTimeoutRef.current);
+      }
+      wdAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      let timedOut = false;
+      wdAbortRef.current = ctrl;
+      wdTimeoutRef.current = window.setTimeout(() => {
+        timedOut = true;
+        ctrl.abort();
+      }, 10000);
       setWdToggling(true);
       setWdToggleFeedback(null);
       try {
@@ -543,7 +594,9 @@ export function App() {
           method: 'POST',
           headers,
           body: JSON.stringify({ enabled: nextEnabled }),
+          signal: ctrl.signal,
         });
+        if (apiBaseRef.current.trim().replace(/\/+$/, '') !== cleaned) return;
         if (res.status === 404) {
           showWdFeedback(
             'error',
@@ -553,6 +606,7 @@ export function App() {
           return;
         }
         const json = await res.json().catch(() => ({}));
+        if (apiBaseRef.current.trim().replace(/\/+$/, '') !== cleaned) return;
         if (res.status === 401) {
           showWdFeedback(
             'error',
@@ -561,10 +615,10 @@ export function App() {
           );
           return;
         }
-        if (!res.ok || json.ok === false) {
+        if (!res.ok || json?.ok !== true) {
           showWdFeedback(
             'error',
-            json.error || `切換失敗（HTTP ${res.status}）`,
+            json?.error || `切換失敗（HTTP ${res.status}）`,
             7000
           );
           return;
@@ -604,13 +658,26 @@ export function App() {
         );
         void fetchPaperSnapshot(cleaned);
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          if (timedOut && apiBaseRef.current.trim().replace(/\/+$/, '') === cleaned) {
+            showWdFeedback('error', 'Watchdog 切換逾時（10s），請確認後端狀態後重試', 7000);
+          }
+          return;
+        }
+        if (apiBaseRef.current.trim().replace(/\/+$/, '') !== cleaned) return;
         showWdFeedback(
           'error',
           err instanceof Error ? err.message : '網路錯誤',
           7000
         );
       } finally {
-        setWdToggling(false);
+        if (wdAbortRef.current === ctrl) {
+          if (wdTimeoutRef.current != null) {
+            window.clearTimeout(wdTimeoutRef.current);
+            wdTimeoutRef.current = null;
+          }
+          setWdToggling(false);
+        }
       }
     },
     [apiBase, wdToggling, fetchPaperSnapshot, showWdFeedback]
@@ -625,8 +692,10 @@ export function App() {
       : null;
   const backendVersion = liveData?.strategy_version ?? null;
   const backendEpoch = liveData?.ledger_epoch ?? null;
+  const backendMajor = parseBackendMajorVersion(backendVersion);
+  const backendVersionLabel = parseBackendVersionLabel(backendVersion);
   const hasLiveConfig = Boolean(liveData?.active_config);
-  const cfg = liveData?.active_config ?? DEFAULT_ACTIVE_CONFIG;
+  const cfg = mergeActiveConfig(liveData?.active_config, DEFAULT_ACTIVE_CONFIG);
   const isBackendV9 = Boolean(backendVersion?.includes('v9'));
   const isBackendV6Opt = Boolean(backendVersion?.includes('v6opt'));
   const isBackendV8 = Boolean(backendVersion?.includes('v8'));
@@ -642,44 +711,49 @@ export function App() {
           ? 'btc'
           : 'eth')
   ).toUpperCase();
+  const extraAssetsUpper = (cfg.extra_market_assets ?? []).map((a) => a.toUpperCase());
+  const allAssetsLabel = [activeAssetUpper, ...extraAssetsUpper].join('/');
   const activeFeeRate =
     liveData?.active_config?.taker_fee_rate ?? (activeAssetUpper === 'BTC' ? 0.05 : 0.01);
   const evalReason = liveData?.last_eval?.status_reason ?? '';
   const activeGuardAlert = evalReason.startsWith('VOL_SHOCK_PAUSE')
     ? { label: '波動驟升暫停', detail: evalReason, tone: 'rose' as const }
-    : evalReason.includes('ASK_CRASHING_2S')
-      ? { label: '2s 急跌防接飛刀', detail: evalReason, tone: 'rose' as const }
-      : evalReason.includes('DIVERGENCE')
-        ? { label: '模型盤口背離跳過', detail: evalReason, tone: 'amber' as const }
-        : evalReason.startsWith('WAITING_OFFICIAL_PRICE_TO_BEAT')
-          ? { label: '待鎖定官方 Chainlink K', detail: evalReason, tone: 'amber' as const }
-          : evalReason.includes('HIGH_PX_')
-            ? {
-                label: `高價負偏態待 ≤${Math.round(cfg.high_price_max_secs)}s`,
-                detail: evalReason,
-                tone: 'amber' as const,
-              }
-            : evalReason.startsWith('STRIKE_K_UNVERIFIED')
-              ? { label: '基準價未驗證跳過', detail: evalReason, tone: 'amber' as const }
-              : null;
+    : evalReason.includes('ASK_CRASHING_2S') || evalReason.includes('PERP_')
+      ? { label: '急跌 / Perp 護欄', detail: evalReason, tone: 'rose' as const }
+      : evalReason.includes('BUCKET_TRADE_LIMIT') || evalReason.includes('CONCURRENT_BUCKET_CAP')
+        ? { label: '同燭台單筆上限', detail: evalReason, tone: 'amber' as const }
+        : evalReason.includes('DIVERGENCE')
+          ? { label: '模型盤口背離跳過', detail: evalReason, tone: 'amber' as const }
+          : evalReason.startsWith('WAITING_OFFICIAL_PRICE_TO_BEAT')
+            ? { label: '待鎖定官方 Chainlink K', detail: evalReason, tone: 'amber' as const }
+            : evalReason.includes('HIGH_PX_')
+              ? {
+                  label: `高價負偏態待 ≤${Math.round(cfg.high_price_max_secs)}s`,
+                  detail: evalReason,
+                  tone: 'amber' as const,
+                }
+              : evalReason.startsWith('STRIKE_K_UNVERIFIED')
+                ? { label: '基準價未驗證跳過', detail: evalReason, tone: 'amber' as const }
+                : null;
 
   const spotPrice =
-    typeof liveData?.spot_mid === 'number' && liveData.spot_mid > 0
+    typeof liveData?.spot_mid === 'number' && Number.isFinite(liveData.spot_mid) && liveData.spot_mid > 0
       ? liveData.spot_mid
       : null;
   const strikeK =
-    typeof liveData?.active_window?.strike_k === 'number' && liveData.active_window.strike_k > 0
+    typeof liveData?.active_window?.strike_k === 'number' && Number.isFinite(liveData.active_window.strike_k) && liveData.active_window.strike_k > 0
       ? liveData.active_window.strike_k
-      : typeof liveData?.last_eval?.strike_k === 'number' && liveData.last_eval.strike_k > 0
+      : typeof liveData?.last_eval?.strike_k === 'number' && Number.isFinite(liveData.last_eval.strike_k) && liveData.last_eval.strike_k > 0
         ? liveData.last_eval.strike_k
         : null;
   const officialStrikeLocked = Boolean(
     liveData?.active_window?.official_strike_locked ?? liveData?.last_eval?.official_strike_locked
   );
-  const evalMatchesWindow =
-    !liveData?.active_window?.window_id ||
-    !liveData?.last_eval?.window_id ||
-    liveData.active_window.window_id === liveData.last_eval.window_id;
+  const evalMatchesWindow = Boolean(
+    liveData?.active_window?.window_id &&
+    liveData?.last_eval?.window_id &&
+    liveData.active_window.window_id === liveData.last_eval.window_id
+  );
   const upAsk =
     liveData?.active_window?.up_best_ask ??
     (evalMatchesWindow ? liveData?.last_eval?.up_best_ask : null) ??
@@ -749,9 +823,7 @@ export function App() {
     : null;
   const fh = liveData?.feed_health ?? null;
   const wd = liveData?.watchdog ?? null;
-  const wdEnabled = wd
-    ? wd.enabled !== false
-    : cfg.watchdog_enabled !== false;
+  const wdEnabled = wd ? Boolean(wd.enabled) : Boolean(cfg.watchdog_enabled);
   const wdLocked = Boolean(wd && wdEnabled && wd.kill_switch_active);
 
 
@@ -793,14 +865,18 @@ export function App() {
 
             <div
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium transition-all duration-200 ${
-                liveData && !apiError
-                  ? 'bg-[#10B981]/[0.14] text-[#059669] ring-1 ring-[#10B981]/25 dark:bg-[#10B981]/[0.16] dark:text-[#34D399] dark:ring-[#10B981]/30'
-                  : apiError && !liveData
-                    ? 'bg-rose-500/[0.14] text-rose-600 ring-1 ring-rose-500/25 dark:text-rose-300'
-                    : 'bg-[#F59E0B]/[0.14] text-[#D97706] ring-1 ring-[#F59E0B]/25 dark:bg-[#F59E0B]/[0.15] dark:text-[#FBBF24] dark:ring-[#F59E0B]/30'
+                apiBase && !liveSync
+                  ? 'bg-[#F59E0B]/[0.14] text-[#D97706] ring-1 ring-[#F59E0B]/25 dark:bg-[#F59E0B]/[0.15] dark:text-[#FBBF24] dark:ring-[#F59E0B]/30'
+                  : liveData && !apiError
+                    ? 'bg-[#10B981]/[0.14] text-[#059669] ring-1 ring-[#10B981]/25 dark:bg-[#10B981]/[0.16] dark:text-[#34D399] dark:ring-[#10B981]/30'
+                    : apiError && !liveData
+                      ? 'bg-rose-500/[0.14] text-rose-600 ring-1 ring-rose-500/25 dark:text-rose-300'
+                      : 'bg-[#F59E0B]/[0.14] text-[#D97706] ring-1 ring-[#F59E0B]/25 dark:bg-[#F59E0B]/[0.15] dark:text-[#FBBF24] dark:ring-[#F59E0B]/30'
               }`}
             >
-              {liveData && !apiError ? (
+              {apiBase && !liveSync ? (
+                <Pause className="h-3.5 w-3.5" strokeWidth={2.3} />
+              ) : liveData && !apiError ? (
                 <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
               ) : apiError ? (
                 <AlertTriangle className="h-3.5 w-3.5" strokeWidth={2.2} />
@@ -808,14 +884,14 @@ export function App() {
                 <Pause className="h-3.5 w-3.5" strokeWidth={2.3} />
               )}
               <span>
-                {liveData && !apiError
-                  ? '即時同步'
-                  : apiError && liveData
-                    ? '同步異常'
-                    : apiError
-                      ? '連線失敗'
-                      : apiBase && !liveSync
-                        ? '暫停刷新'
+                {apiBase && !liveSync
+                  ? '暫停刷新'
+                  : liveData && !apiError
+                    ? '即時同步'
+                    : apiError && liveData
+                      ? '同步異常'
+                      : apiError
+                        ? '連線失敗'
                         : '未連線'}
               </span>
             </div>
@@ -830,14 +906,14 @@ export function App() {
                 {TAB_TITLES[activeTab]}
               </h1>
               <span className="text-[12.5px] font-medium text-slate-500 dark:text-[#8B92A5]">
-                {liveData && !apiError
-                  ? `目前運行：方案 C（主帳本）· /paper.json 即時連線${lastUpdatedTs ? `（${new Date(lastUpdatedTs).toLocaleTimeString('zh-Hant', { hour12: false })}）` : ''}`
-                  : apiError && liveData
-                    ? `目前運行：方案 C（主帳本）· 更新失敗（${apiError}），顯示上次數據`
-                    : apiError
-                      ? '目前運行：方案 C（主帳本）· 後端連線失敗'
-                      : apiBase && !liveSync
-                        ? '目前運行：方案 C（主帳本）· 已暫停自動刷新（後端照常運行）'
+                {apiBase && !liveSync
+                  ? '目前運行：方案 C（主帳本）· 已暫停自動刷新（後端照常運行）'
+                  : liveData && !apiError
+                    ? `目前運行：方案 C（主帳本）· /paper.json 即時連線${lastUpdatedTs ? `（${new Date(lastUpdatedTs).toLocaleTimeString('zh-Hant', { hour12: false })}）` : ''}`
+                    : apiError && liveData
+                      ? `目前運行：方案 C（主帳本）· 更新失敗（${apiError}），顯示上次數據`
+                      : apiError
+                        ? '目前運行：方案 C（主帳本）· 後端連線失敗'
                         : '目前運行：方案 C（主帳本）· 尚未連線 /paper.json（停用假數據）'}
               </span>
             </div>
@@ -866,14 +942,18 @@ export function App() {
               <div
                 id="connection-status-badge"
                 className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-all duration-200 ${
-                  liveData && !apiError
-                    ? 'bg-[#10B981]/[0.13] text-[#059669] ring-1 ring-[#10B981]/25 dark:bg-[#10B981]/[0.15] dark:text-[#10B981]'
-                    : apiError && !liveData
-                      ? 'bg-rose-500/[0.13] text-rose-600 ring-1 ring-rose-500/25 dark:text-rose-300'
-                      : 'bg-[#F59E0B]/[0.13] text-[#D97706] ring-1 ring-[#F59E0B]/25 dark:bg-[#F59E0B]/[0.14] dark:text-[#F59E0B]'
+                  apiBase && !liveSync
+                    ? 'bg-[#F59E0B]/[0.13] text-[#D97706] ring-1 ring-[#F59E0B]/25 dark:bg-[#F59E0B]/[0.14] dark:text-[#F59E0B]'
+                    : liveData && !apiError
+                      ? 'bg-[#10B981]/[0.13] text-[#059669] ring-1 ring-[#10B981]/25 dark:bg-[#10B981]/[0.15] dark:text-[#10B981]'
+                      : apiError && !liveData
+                        ? 'bg-rose-500/[0.13] text-rose-600 ring-1 ring-rose-500/25 dark:text-rose-300'
+                        : 'bg-[#F59E0B]/[0.13] text-[#D97706] ring-1 ring-[#F59E0B]/25 dark:bg-[#F59E0B]/[0.14] dark:text-[#F59E0B]'
                 }`}
               >
-                {liveData && !apiError ? (
+                {apiBase && !liveSync ? (
+                  <Pause className="h-3.5 w-3.5" strokeWidth={2.3} />
+                ) : liveData && !apiError ? (
                   <Check className="h-3.5 w-3.5" strokeWidth={2.5} />
                 ) : apiError ? (
                   <AlertTriangle className="h-3.5 w-3.5" strokeWidth={2.2} />
@@ -881,14 +961,14 @@ export function App() {
                   <Pause className="h-3.5 w-3.5" strokeWidth={2.3} />
                 )}
                 <span>
-                  {liveData && !apiError
-                    ? '即時同步：方案 C'
-                    : apiError && liveData
-                      ? '同步異常（舊數據）'
-                      : apiError
-                        ? '後端連線失敗'
-                        : apiBase && !liveSync
-                          ? '已暫停刷新'
+                  {apiBase && !liveSync
+                    ? '已暫停刷新'
+                    : liveData && !apiError
+                      ? '即時同步：方案 C'
+                      : apiError && liveData
+                        ? '同步異常（舊數據）'
+                        : apiError
+                          ? '後端連線失敗'
                           : '待連線 /paper.json'}
                 </span>
               </div>
@@ -981,58 +1061,50 @@ export function App() {
                             {activeAssetUpper}-UpDown-5m
                           </h2>
                           <span className="rounded-md border border-[#3B82F6]/25 bg-[#3B82F6]/[0.12] px-2 py-0.5 text-[11px] font-semibold text-[#2563EB] dark:border-[#3B82F6]/30 dark:bg-[#3B82F6]/[0.18] dark:text-[#60A5FA]">
-                            方案 C 主帳本 · Fee {(activeFeeRate * 100).toFixed(0)}%
+                            方案 C 主帳本 · Fee {formatFeePct(activeFeeRate)}
                           </span>
                           <span
                             className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
                               !backendVersion
                                 ? 'border-slate-900/[0.06] bg-slate-900/[0.04] text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]'
-                                : backendVersion.includes('v10') || isBackendV9 || isBackendV6Opt || isBackendV8
+                                : backendMajor >= 10 || isBackendV9 || isBackendV6Opt || isBackendV8
                                   ? 'border-[#10B981]/25 bg-[#10B981]/[0.12] text-[#059669] dark:text-[#34D399]'
                                   : 'border-amber-500/25 bg-amber-500/[0.12] text-amber-700 dark:text-amber-300'
                             }`}
                             title={
                               backendVersion
                                 ? `${backendVersion}${backendEpoch ? ` (${backendEpoch})` : ''}`
-                                : '尚未連線後端（顯示 v10 Taker 基準）'
+                                : '尚未連線後端（顯示 v12.5 TWAP60 4幣預設）'
                             }
                           >
                             {!backendVersion
-                              ? 'v10 Taker 基準'
-                              : backendVersion.includes('v10.7')
-                                ? 'v10.7-auditfix · 純 Taker'
-                                : backendVersion.includes('v10.6')
-                                  ? 'v10.6-wdreset · 純 Taker'
-                                  : backendVersion.includes('v10.5')
-                                    ? 'v10.5-obs · 純 Taker'
-                                    : backendVersion.includes('v10.4')
-                                      ? 'v10.4-taker · 純 Taker'
-                                      : backendVersion.includes('v10')
-                                    ? liveData?.active_config?.maker_enabled === false
-                                      ? 'v10 純 Taker（Maker 停用）'
-                                      : 'v10-perp 雙邊護欄版'
-                                    : isBackendV9
-                                      ? 'v9-eth5m（可升 v10）'
-                                      : backendVersion.includes('twap5')
-                                        ? 'v8-twap5（可升 v9）'
-                                        : isBackendV6Opt
-                                          ? 'v6-opt 優化版'
-                                          : isBackendV8
-                                            ? 'v8'
-                                            : isBackendV7
-                                              ? 'v7'
-                                              : isBackendV6
-                                                ? 'v6'
-                                                : backendVersion}
+                              ? 'v12.5 TWAP60 4幣'
+                              : backendMajor >= 12
+                                ? `${backendVersionLabel ?? 'v12'} ${allAssetsLabel}${cfg.max_trades_per_bucket != null ? ` · 燭限${cfg.max_trades_per_bucket}` : ''}${cfg.maker_enabled === false ? ' · 純 Taker' : ''}`
+                                : backendMajor >= 10
+                                  ? `${backendVersionLabel ?? 'v10'} · ${cfg.maker_enabled === false ? '純 Taker' : '雙邊護欄版'}`
+                                  : isBackendV9
+                                    ? 'v9-eth5m（可升 v12.5）'
+                                    : backendVersion.includes('twap5')
+                                      ? 'v8-twap5（可升 v12.5）'
+                                      : isBackendV6Opt
+                                        ? 'v6-opt 優化版'
+                                        : isBackendV8
+                                          ? 'v8'
+                                          : isBackendV7
+                                            ? 'v7'
+                                            : isBackendV6
+                                              ? 'v6'
+                                              : backendVersion}
                           </span>
                           <span className="rounded-md border border-slate-900/[0.06] bg-slate-900/[0.04] px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:border-white/[0.06] dark:bg-white/[0.05] dark:text-[#8B92A5]">
-                            唯讀影子
+                            {liveData?.mode === 'LIVE_TRADING' ? '實盤模式' : '唯讀影子'}
                           </span>
                         </div>
                         <p className="mt-1 text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                          {liveData?.active_config?.maker_enabled === false
-                            ? '單一影子引擎：方案 C 為主帳本（Perp 護欄 Taker），6 個狀態桶屬內部分類；Maker 被動掛單已停用並保留歷史。'
-                            : '單一影子引擎：方案 C 為主帳本，6 個狀態桶屬其內部分類，並平行對照 Post-Only Maker。'}
+                          {cfg.maker_enabled === false
+                            ? `單一影子引擎（${allAssetsLabel}）：方案 C 為主帳本（TWAP60 鎖定 · Perp 護欄 Taker），6 個狀態桶屬內部分類；Maker 被動掛單已停用並保留歷史。`
+                            : `單一影子引擎（${allAssetsLabel}）：方案 C 為主帳本，6 個狀態桶屬其內部分類，並平行對照 Post-Only Maker。`}
                         </p>
                       </div>
                     </div>
@@ -1146,9 +1218,7 @@ export function App() {
                       }`}
                     >
                       後端 EV{' '}
-                      {upEvPct != null
-                        ? `${upEvPct >= 0 ? '+' : ''}${upEvPct.toFixed(2)}%`
-                        : '--'}
+                      {upEvPct != null ? formatSignedPct(upEvPct, 2) : '--'}
                     </div>
                   </div>
 
@@ -1193,9 +1263,7 @@ export function App() {
                       }`}
                     >
                       後端 EV{' '}
-                      {downEvPct != null
-                        ? `${downEvPct >= 0 ? '+' : ''}${downEvPct.toFixed(2)}%`
-                        : '--'}
+                      {downEvPct != null ? formatSignedPct(downEvPct, 2) : '--'}
                     </div>
                   </div>
 
@@ -1240,12 +1308,12 @@ export function App() {
                     </span>
                     <span
                       className={`inline-flex items-center rounded-full border px-3 py-1 text-[12px] font-medium ${
-                        liveData?.active_config?.maker_enabled === false
+                        cfg.maker_enabled === false
                           ? 'border-slate-900/[0.08] bg-slate-900/[0.04] text-slate-500 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-[#8B92A5]'
                           : 'border-[#14B8A6]/25 bg-[#14B8A6]/[0.1] text-[#0D9488] dark:text-[#2DD4BF]'
                       }`}
                     >
-                      {liveData?.active_config?.maker_enabled === false
+                      {cfg.maker_enabled === false
                         ? 'Maker · 已停用（保留歷史）'
                         : 'Maker · Post-Only 掛單對照'}
                     </span>
@@ -1255,19 +1323,28 @@ export function App() {
                   </div>
 
                   <p className="text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
-                    四個帳本來自同一套唯讀影子引擎（{backendVersion ?? 'plan-c-v8-v6opt'}）；方案 B、Maker 同純探針只作平行對照，唔會切換正在運行嘅策略。
+                    四個帳本來自同一套唯讀影子引擎（{backendVersion ?? 'plan-c-v12.5-twap-lock-4asset'}）；方案 B、Maker 同純探針只作平行對照，唔會切換正在運行嘅策略。
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10.5px] text-slate-500 dark:text-[#8B92A5]">
                     <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">同座標 CEX TWAP60</span>
                     <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">
-                      {cfg.har_rv_floor ? '防倒拖 HAR-RV' : 'v6 短窗波動率'}
+                      {cfg.vol_model === 'short_term'
+                        ? '短窗波動 σ-short'
+                        : cfg.har_rv_floor
+                          ? '防倒拖 HAR-RV'
+                          : cfg.vol_model || '短窗波動率'}
                     </span>
                     <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">
                       價帶 ${cfg.price_min.toFixed(2)}–${cfg.price_max.toFixed(2)}
                     </span>
                     <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">
-                      等風險 {(cfg.max_exposure_pct * 100).toFixed(2)}%/{(cfg.max_value_exposure_pct * 100).toFixed(1)}%/{(cfg.max_high_price_exposure_pct * 100).toFixed(1)}%
+                      上限 {(cfg.max_exposure_pct * 100).toFixed(1)}%/bkt {((cfg.max_bucket_exposure_pct ?? cfg.max_exposure_pct) * 100).toFixed(1)}%
                     </span>
+                    {cfg.max_trades_per_bucket != null && (
+                      <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">
+                        bkt_n={cfg.max_trades_per_bucket}
+                      </span>
+                    )}
                     <span className="rounded bg-slate-900/[0.04] px-1.5 py-0.5 dark:bg-white/[0.05]">
                       尾盤 {Math.round(cfg.window_min_secs)}–{Math.round(cfg.window_max_secs)}s
                     </span>
@@ -1420,15 +1497,17 @@ export function App() {
                     </div>
 
                     <div className="truncate text-[20px] font-bold tracking-[-0.02em] text-slate-900 dark:text-white">
-                      {liveData
-                        ? '即時同步中'
-                        : apiError
+                      {!liveSync
+                        ? '刷新已暫停'
+                        : apiError && !liveData
                           ? '連線失敗'
-                          : !liveSync
-                            ? '刷新已暫停'
-                            : apiBase
-                              ? '等待連線'
-                              : '未設定網址'}
+                          : apiError
+                            ? '同步異常'
+                            : liveData
+                              ? '即時同步中'
+                              : apiBase
+                                ? '等待連線'
+                                : '未設定網址'}
                     </div>
                   </div>
 
@@ -1436,7 +1515,7 @@ export function App() {
                     <div className="bento-subcard flex items-center justify-between gap-2 px-3.5 py-2.5">
                       <div className="min-w-0">
                         <div className="text-[12.5px] font-medium text-slate-700 dark:text-[#E5E7EB]">
-                          SHADOW_READ_ONLY
+                          {liveData?.mode || 'SHADOW_READ_ONLY'}
                         </div>
                         <div className="tabular-nums text-[11.5px] text-slate-500 dark:text-[#8B92A5]">
                           {!liveSync
@@ -1785,8 +1864,16 @@ export function App() {
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-[15px] font-semibold text-slate-900 dark:text-white">
                         {activeAssetUpper} 5m 模型勝率趨勢（
-                        {cfg.student_t_scale_mode === 'iqr' ? 'IQR 對齊' : '方差對齊'} Student-t ·{' '}
-                        {cfg.har_rv_floor ? 'HAR-RV' : '短窗波動'} · TWAP60）
+                        {cfg.pricing_dist === 'normal'
+                          ? 'Normal'
+                          : `${cfg.student_t_scale_mode === 'iqr' ? 'IQR 對齊' : '方差對齊'} Student-t`}{' '}
+                        ·{' '}
+                        {cfg.vol_model === 'short_term'
+                          ? '短窗波動'
+                          : cfg.har_rv_floor
+                            ? 'HAR-RV'
+                            : cfg.vol_model || '短窗波動'}{' '}
+                        · TWAP60）
                       </h2>
                       <span className="rounded-full bg-slate-900/[0.05] px-2 py-0.5 text-[11px] font-medium text-slate-500 dark:bg-white/[0.06] dark:text-[#8B92A5]">
                         {trendData.length} 個真實採樣
@@ -2191,7 +2278,7 @@ export function App() {
                 <span>
                   以下參數對應{' '}
                   <strong className="font-semibold text-slate-900 dark:text-white">
-                    方案 C（{activeAssetUpper} 5m · Fee {(activeFeeRate * 100).toFixed(0)}% · {backendVersion ?? 'plan-c-v10.7-auditfix'}）
+                    方案 C（{allAssetsLabel} 5m · Fee {formatFeePct(activeFeeRate)} · {backendVersion ?? 'plan-c-v12.5-twap-lock-4asset'}）
                   </strong>
                   ；方案 B 為無軟封禁對照、Maker 為{cfg.maker_enabled === false ? '已停用之歷史' : '加固 Post-Only 掛單'}對照。
                 </span>
@@ -2205,7 +2292,7 @@ export function App() {
                   }`}
                 >
                   {!liveData
-                    ? '未連線（顯示 v10 ETH 5m 預設）'
+                    ? '未連線（顯示 v12.5 4幣預設）'
                     : hasLiveConfig
                       ? `已即時同步 active_config · ${backendEpoch ?? 'live'}`
                       : `已連線 ${backendVersion ?? ''}（待部署 active_config，暫顯示預設）`}
@@ -2218,35 +2305,39 @@ export function App() {
                   items: [
                     [
                       '目標市場與動態費率',
-                      `${activeAssetUpper}-UpDown-5m · Taker 費率 ${(activeFeeRate * 100).toFixed(2)}% × p(1−p)${activeAssetUpper === 'ETH' ? '（ETH 5m 費率比 BTC 低 5 倍）' : ''}`,
+                      `${allAssetsLabel}-UpDown-5m · Taker 費率 ${formatFeePct(activeFeeRate)} × p(1−p)`,
                     ],
                     [
                       '開盤基準價 K',
-                      isBackendV9 || backendVersion?.includes('v10') || backendVersion?.includes('twap5')
-                        ? `50/50 Binance ${activeAssetUpper}USDT+${activeAssetUpper}USDC 本地 TWAP60 [t-64..t-5]（對齊 Chainlink +5s）`
+                      isModernTwapBackend(backendVersion)
+                        ? `50/50 Binance USDT+USDC 本地 TWAP60 [t-64..t-5]（對齊 Chainlink +5s）`
                         : '同座標 CEX 本地 TWAP60（免除 Chainlink 座標基差偏移）',
                     ],
                     [
-                      'Student-t 肥尾修正',
-                      `ν = ${cfg.student_t_df.toFixed(1)} · ${cfg.student_t_scale_mode === 'iqr' ? 'IQR 75 分位匹配' : '方差匹配（v6 核心）'}`,
+                      '定價分佈',
+                      cfg.pricing_dist === 'normal'
+                        ? 'Normal 正態分佈（TWAP60 尾盤校準）'
+                        : `Student-t ν = ${cfg.student_t_df.toFixed(1)} · ${cfg.student_t_scale_mode === 'iqr' ? 'IQR 75 分位匹配' : '方差匹配'}`,
                     ],
                     [
                       '波動率估算模式',
-                      cfg.har_rv_floor
-                        ? '防倒拖 HAR-RV 下限（max(HAR, 10m, fast)）'
-                        : '無偏多週期 15s/60s 波動率（突破時觸發快防線）',
+                      cfg.vol_model === 'short_term'
+                        ? `短窗波動 σ-short（下限 ${((cfg.sigma_min ?? 0.000025) * 10000).toFixed(2)} bps）`
+                        : cfg.har_rv_floor
+                          ? '防倒拖 HAR-RV 下限（max(HAR, 10m, fast)）'
+                          : cfg.vol_model || '無偏多週期 15s/60s 波動率',
                     ],
                     [
                       '預言機安全墊下限',
-                      `$${cfg.oracle_noise_usd.toFixed(2)} / ${cfg.oracle_noise_bps.toFixed(1)} bps`,
+                      `$${cfg.oracle_noise_usd.toFixed(2)} / ${cfg.oracle_noise_bps.toFixed(2)} bps`,
                     ],
                     [
                       '現貨合成與波動驟升保護',
-                      `${isBackendV9 || backendVersion?.includes('v10') || backendVersion?.includes('twap5') ? '50/50 BN USDT+USDC 慢基差' : '70/30 去基差 BN/CB'} · VOL_SHOCK > ${cfg.vol_shock_ratio_max.toFixed(1)}× 暫停開倉`,
+                      `${isModernTwapBackend(backendVersion) ? '50/50 BN USDT+USDC 慢基差' : '70/30 去基差 BN/CB'} · VOL_SHOCK > ${cfg.vol_shock_ratio_max.toFixed(1)}× 暫停開倉`,
                     ],
                     [
                       '市場先驗收縮 α',
-                      `${cfg.market_prior_alpha.toFixed(2)} × 模型 + ${(1 - cfg.market_prior_alpha).toFixed(2)} × 盤口中價`,
+                      `${cfg.market_prior_alpha.toFixed(2)} × 模型 + ${(1 - cfg.market_prior_alpha).toFixed(2)} × 盤口中價${cfg.market_prior_mode ? ` (${cfg.market_prior_mode})` : ''}`,
                     ],
                   ],
                 },
@@ -2262,16 +2353,16 @@ export function App() {
                       `$${cfg.price_min.toFixed(2)} – $${cfg.price_max.toFixed(2)}（訊號與延遲成交雙重鎖定）`,
                     ],
                     [
-                      '防接飛刀、CEX 反轉與 Perp 護欄',
-                      `2s 跌 >${(cfg.max_ask_drop_2s * 100).toFixed(0)}¢ · 5s/15s CEX 逆轉 · Perp 前瞻護欄${cfg.perp_guard_enabled === false ? '關閉' : '啟用'} · |p_cal − mid| > ${(cfg.max_model_market_divergence * 100).toFixed(0)}% 跳過`,
+                      '防接飛刀、確認與 Perp 護欄',
+                      `2s 跌 >${(cfg.max_ask_drop_2s * 100).toFixed(0)}¢ · 確認 ${((cfg.entry_confirm_secs ?? 1.0)).toFixed(1)}s · 價差≤${((cfg.max_entry_spread ?? 0.06) * 100).toFixed(0)}¢ · Perp 護欄${cfg.perp_guard_enabled === false ? '關閉' : '啟用'} · 偏離>${(cfg.max_model_market_divergence * 100).toFixed(0)}%跳過`,
                     ],
                     [
                       '邊際與 ROI 門檻',
                       `≤60s EV ≥ ${(cfg.base_edge * 100).toFixed(1)}%${cfg.pre_twap_min_edge != null ? ` · >60s ≥ ${(cfg.pre_twap_min_edge * 100).toFixed(1)}%` : ''} · <$0.65 ≥ ${(cfg.value_min_edge * 100).toFixed(1)}% · ROI ${cfg.min_roi_pct > 0 ? `≥ ${(cfg.min_roi_pct * 100).toFixed(1)}%` : '關閉'}`,
                     ],
                     [
-                      '等風險曝險上限',
-                      `${cfg.kelly_multiplier.toFixed(2)}×f* · 核心 ${(cfg.max_exposure_pct * 100).toFixed(2)}% / <$0.70 ${(cfg.max_value_exposure_pct * 100).toFixed(2)}% / ≥$0.80 ${(cfg.max_high_price_exposure_pct * 100).toFixed(2)}%`,
+                      '等風險與同燭台曝險上限',
+                      `${cfg.kelly_multiplier.toFixed(2)}×f* · 單幣 ${(cfg.max_exposure_pct * 100).toFixed(2)}% / 同燭 ${( (cfg.max_bucket_exposure_pct ?? cfg.max_exposure_pct) * 100).toFixed(2)}%${cfg.max_trades_per_bucket != null ? ` · 最多 ${cfg.max_trades_per_bucket} 單/5m燭台` : ''}`,
                     ],
                     [
                       'Taker 雙向滑點防線',
@@ -2308,7 +2399,7 @@ export function App() {
                     ],
                     [
                       '帳本重置紀元',
-                      `LEDGER_EPOCH = ${backendEpoch ?? 'v10-perp-20261230'}`,
+                      `LEDGER_EPOCH = ${backendEpoch ?? 'v12-5-20270102'}`,
                     ],
                   ],
                 },

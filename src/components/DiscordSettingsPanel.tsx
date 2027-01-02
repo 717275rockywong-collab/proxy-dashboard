@@ -87,8 +87,16 @@ export function DiscordSettingsPanel({
   } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const timeoutRef = useRef<number | null>(null);
+  const clearReqTimer = () => {
+    if (timeoutRef.current != null) {
+      window.clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+  };
   useEffect(() => {
     return () => {
+      clearReqTimer();
       abortRef.current?.abort();
     };
   }, []);
@@ -142,10 +150,16 @@ export function DiscordSettingsPanel({
   };
 
   const startRequest = () => {
+    clearReqTimer();
     abortRef.current?.abort();
     const ctrl = new AbortController();
+    let timedOut = false;
     abortRef.current = ctrl;
-    return ctrl;
+    timeoutRef.current = window.setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, 10000);
+    return { ctrl, isTimedOut: () => timedOut };
   };
 
   const handleSaveConfig = async () => {
@@ -165,7 +179,7 @@ export function DiscordSettingsPanel({
       return;
     }
 
-    const ctrl = startRequest();
+    const { ctrl, isTimedOut } = startRequest();
     setSaving(true);
     setFeedback(null);
     try {
@@ -193,12 +207,20 @@ export function DiscordSettingsPanel({
         });
         return;
       }
-
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.ok === false) {
+      if (res.status === 401) {
+        setShowAdminInput(true);
         setFeedback({
           kind: 'error',
-          text: data.error || `儲存失敗（HTTP ${res.status}）`,
+          text: '後端需要正確嘅 X-Admin-Token 驗證（HTTP 401），已展開管理密碼輸入欄',
+        });
+        return;
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok !== true) {
+        setFeedback({
+          kind: 'error',
+          text: data?.error || `儲存失敗（HTTP ${res.status}）`,
         });
         return;
       }
@@ -215,19 +237,27 @@ export function DiscordSettingsPanel({
       });
       onRefreshLive();
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        if (isTimedOut()) {
+          setFeedback({ kind: 'error', text: '儲存請求逾時（10s），請確認後端狀態後重試' });
+        }
+        return;
+      }
       setFeedback({
         kind: 'error',
         text: `無法連線至後端：${err instanceof Error ? err.message : '網路錯誤'}`,
       });
     } finally {
-      if (abortRef.current === ctrl) setSaving(false);
+      if (abortRef.current === ctrl) {
+        clearReqTimer();
+        setSaving(false);
+      }
     }
   };
 
   const handleDisconnectDiscord = async () => {
     if (!cleanedBase || !isAllowedBackendUrl(cleanedBase)) return;
-    const ctrl = startRequest();
+    const { ctrl, isTimedOut } = startRequest();
     setDisconnecting(true);
     setFeedback(null);
     try {
@@ -244,11 +274,19 @@ export function DiscordSettingsPanel({
         });
         return;
       }
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.ok === false) {
+      if (res.status === 401) {
+        setShowAdminInput(true);
         setFeedback({
           kind: 'error',
-          text: data.error || `中斷連接失敗（HTTP ${res.status}）`,
+          text: '中斷失敗：需要正確嘅 X-Admin-Token 驗證（HTTP 401），已展開管理密碼輸入欄',
+        });
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok !== true) {
+        setFeedback({
+          kind: 'error',
+          text: data?.error || `中斷連接失敗（HTTP ${res.status}）`,
         });
         return;
       }
@@ -256,13 +294,21 @@ export function DiscordSettingsPanel({
       setFeedback({ kind: 'success', text: '已中斷後端 Discord Webhook 連線' });
       onRefreshLive();
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        if (isTimedOut()) {
+          setFeedback({ kind: 'error', text: '中斷請求逾時（10s），請確認後端狀態後重試' });
+        }
+        return;
+      }
       setFeedback({
         kind: 'error',
         text: `連線失敗：${err instanceof Error ? err.message : '網路錯誤'}`,
       });
     } finally {
-      if (abortRef.current === ctrl) setDisconnecting(false);
+      if (abortRef.current === ctrl) {
+        clearReqTimer();
+        setDisconnecting(false);
+      }
     }
   };
 
@@ -283,7 +329,7 @@ export function DiscordSettingsPanel({
       return;
     }
 
-    const ctrl = startRequest();
+    const { ctrl, isTimedOut } = startRequest();
     setTesting(true);
     setFeedback(null);
     try {
@@ -303,12 +349,20 @@ export function DiscordSettingsPanel({
         });
         return;
       }
-
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.ok === false) {
+      if (res.status === 401) {
+        setShowAdminInput(true);
         setFeedback({
           kind: 'error',
-          text: data.error || `發送測試失敗（HTTP ${res.status}）`,
+          text: '測試失敗：需要正確嘅 X-Admin-Token 驗證（HTTP 401），已展開管理密碼輸入欄',
+        });
+        return;
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok !== true) {
+        setFeedback({
+          kind: 'error',
+          text: data?.error || `發送測試失敗（HTTP ${res.status}）`,
         });
         return;
       }
@@ -319,13 +373,21 @@ export function DiscordSettingsPanel({
       });
       onRefreshLive();
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        if (isTimedOut()) {
+          setFeedback({ kind: 'error', text: '測試請求逾時（10s），請確認後端狀態後重試' });
+        }
+        return;
+      }
       setFeedback({
         kind: 'error',
         text: `發送測試失敗：${err instanceof Error ? err.message : '網路錯誤'}`,
       });
     } finally {
-      if (abortRef.current === ctrl) setTesting(false);
+      if (abortRef.current === ctrl) {
+        clearReqTimer();
+        setTesting(false);
+      }
     }
   };
 

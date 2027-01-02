@@ -141,8 +141,37 @@ export interface ExecutionLatencyTelemetry {
   last_order?: ExecutionLatencyBreakdown | null;
 }
 
+export interface ExtraAssetSummary {
+  asset: string;
+  window_id?: string | null;
+  spot_mid?: number | null;
+  strike_k?: number | null;
+  official_strike_locked?: boolean;
+  up_best_ask?: number | null;
+  down_best_ask?: number | null;
+  up_p_fair?: number | null;
+  dn_p_fair?: number | null;
+  up_ev?: number | null;
+  dn_ev?: number | null;
+  status_reason?: string | null;
+  binance_ok?: boolean;
+  polymarket_ok?: boolean;
+}
+
+export interface LiveExecutionStatusSummary {
+  enabled: boolean;
+  armed?: boolean;
+  wallet_masked?: string | null;
+  daily_notional_usd?: number;
+  daily_realized_pnl_usd?: number;
+  open_orders?: number;
+  ambiguous_count?: number;
+  last_error?: string | null;
+}
+
 export interface ActiveConfigSummary {
   market_asset?: string;
+  extra_market_assets?: string[];
   taker_fee_rate?: number;
   window_min_secs: number;
   window_max_secs: number;
@@ -151,6 +180,9 @@ export interface ActiveConfigSummary {
   high_price_max_secs: number;
   student_t_df: number;
   student_t_scale_mode: string;
+  pricing_dist?: string;
+  vol_model?: string;
+  sigma_min?: number;
   har_rv_floor: boolean;
   oracle_noise_usd: number;
   oracle_noise_bps: number;
@@ -159,7 +191,12 @@ export interface ActiveConfigSummary {
   value_min_edge: number;
   min_roi_pct: number;
   market_prior_alpha: number;
+  market_prior_mode?: string;
   max_model_market_divergence: number;
+  max_entry_spread?: number;
+  entry_confirm_secs?: number;
+  entry_min_obi?: number;
+  entry_obi_min_depth?: number;
   max_ask_drop_2s: number;
   max_adverse_fill_drop: number;
   max_adverse_fill_slippage: number;
@@ -168,6 +205,8 @@ export interface ActiveConfigSummary {
   max_exposure_pct: number;
   max_value_exposure_pct: number;
   max_high_price_exposure_pct: number;
+  max_bucket_exposure_pct?: number;
+  max_trades_per_bucket?: number;
   maker_enabled?: boolean;
   maker_min_margin: number;
   maker_max_secs: number;
@@ -197,6 +236,11 @@ export interface ActiveConfigSummary {
   watchdog_max_daily_drawdown_pct: number;
   watchdog_max_consec_losses: number;
   watchdog_consec_cooldown_mins?: number;
+  live_trading_enabled?: boolean;
+  live_min_trades?: number;
+  live_max_order_usd?: number;
+  live_daily_max_loss_usd?: number;
+  live_daily_max_notional_usd?: number;
 }
 
 export interface NotificationTelemetry {
@@ -222,7 +266,9 @@ export interface PaperPayload {
   eval_latency_us?: number;
   execution_latency?: ExecutionLatencyTelemetry | null;
   notifications?: NotificationTelemetry | null;
-  active_config?: ActiveConfigSummary | null;
+  active_config?: Partial<ActiveConfigSummary> | null;
+  extra_assets?: ExtraAssetSummary[] | null;
+  live_status?: LiveExecutionStatusSummary | null;
   initial_bankroll?: number;
   calibration_version?: string;
   spot_mid?: number;

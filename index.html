@@ -3,16 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="theme-color" content="#0B0D13" />
-    <meta name="description" content="Polymarket ETH/BTC 5 分鐘漲跌影子監控儀表板（方案 C v10：+5s TWAP60 + CLOB WS + Perp 護欄 + 市場先驗收縮 + 6 狀態桶軟封禁 + 峰值回撤硬熔斷）。" />
+    <meta name="description" content="Polymarket 4幣 (ETH/BTC/SOL/XRP) 5 分鐘漲跌影子監控儀表板（方案 C v12.5：TWAP60 鎖定 [20s,60s] + 每桶單筆風控 + 6 狀態桶軟封禁 + 峰值回撤硬熔斷）。" />
     <link
       rel="icon"
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230F1219'/%3E%3Cpath d='M16 6l8 4v6c0 5-3.4 9.5-8 10.5C11.4 25.5 8 21 8 16v-6l8-4z' fill='%233B82F6'/%3E%3C/svg%3E"
     />
-    <title>ETH 5m 影子交易 — Polymarket 監控面板</title>
+    <title>4幣 5m 影子交易 v12.5 — Polymarket 監控面板</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -20,7 +21,7 @@
       rel="stylesheet"
     />
   </head>
-  <body class="bg-[#0B0D13] text-white antialiased selection:bg-[#3B82F6]/30 selection:text-white">
+  <body class="antialiased selection:bg-[#3B82F6]/30">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

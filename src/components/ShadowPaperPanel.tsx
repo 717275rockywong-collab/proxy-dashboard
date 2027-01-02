@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -16,6 +16,12 @@ import {
   getSavedAdminTokenForBase,
   isAllowedBackendUrl,
 } from '../utils/auth';
+import {
+  fmtFixed,
+  formatSignedPct,
+  formatSignedUsd,
+  parseBackendMajorVersion,
+} from '../utils/format';
 import { ToggleSwitch } from './ToggleSwitch';
 
 export interface ShadowPaperPanelProps {
@@ -181,7 +187,11 @@ function formatHktDateStamp(): string {
 function escapeCsvCell(value: string | number | null | undefined): string {
   if (value == null) return '';
   let str = String(value);
-  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(str)) {
+  if (
+    typeof value === 'string' &&
+    /^[=+\-@\t\r]/.test(str) &&
+    !/^-?\d+(?:\.\d+)?$/.test(str)
+  ) {
     str = `'${str}`;
   }
   if (/[",\r\n]/.test(str)) {
@@ -225,6 +235,8 @@ function downloadTradesCsv(rows: RecentTradeRow[], filename: string): void {
     '跳過/取消原因',
     '執行延遲(ms)',
   ];
+  const csvNum = (v: number | null | undefined, digits: number, scale = 1): number | string =>
+    typeof v === 'number' && Number.isFinite(v) ? Number((v * scale).toFixed(digits)) : '';
   const lines = [headers.map(escapeCsvCell).join(',')];
   for (const row of rows) {
     lines.push(
@@ -236,19 +248,21 @@ function downloadTradesCsv(rows: RecentTradeRow[], filename: string): void {
         row.direction,
         row.bucket_id,
         row.fill_status,
-        row.best_ask_at_sig != null ? row.best_ask_at_sig.toFixed(4) : '',
-        row.fill_price_vwap != null ? row.fill_price_vwap.toFixed(4) : '',
-        (row.p_true * 100).toFixed(2),
-        row.p_true_at_fill != null ? (row.p_true_at_fill * 100).toFixed(2) : '',
-        (row.ev_at_sig * 100).toFixed(2),
-        row.realized_slippage != null ? row.realized_slippage.toFixed(4) : '',
-        row.taker_fee != null ? row.taker_fee.toFixed(5) : '',
-        row.shares != null ? row.shares.toFixed(4) : '',
-        row.notional_usd != null ? row.notional_usd.toFixed(4) : '',
-        row.net_pnl != null ? row.net_pnl.toFixed(4) : '',
+        csvNum(row.best_ask_at_sig, 4),
+        csvNum(row.fill_price_vwap, 4),
+        csvNum(row.p_true, 2, 100),
+        csvNum(row.p_true_at_fill, 2, 100),
+        csvNum(row.ev_at_sig, 2, 100),
+        csvNum(row.realized_slippage, 4),
+        csvNum(row.taker_fee, 5),
+        csvNum(row.shares, 4),
+        csvNum(row.notional_usd, 4),
+        csvNum(row.net_pnl, 4),
         row.attribution ?? '',
         row.skip_reason ?? '',
-        row.latency_ms != null ? row.latency_ms : '',
+        typeof row.latency_ms === 'number' && Number.isFinite(row.latency_ms)
+          ? row.latency_ms
+          : '',
       ]
         .map(escapeCsvCell)
         .join(',')
@@ -327,7 +341,11 @@ function getAttributionMeta(
   return { label: attr, className: 'text-slate-500 dark:text-[#8B92A5]' };
 }
 
-function getEvalStatusMeta(reason: string): { hint: string; className: string } {
+function getEvalStatusMeta(
+  reason: string,
+  highPriceMaxSecs = 60,
+  minRoiPct = 0
+): { hint: string; className: string } {
   if (reason.startsWith('VOL_SHOCK_PAUSE')) {
     return {
       hint: '短期波動驟升，暫停新開倉',
@@ -335,11 +353,32 @@ function getEvalStatusMeta(reason: string): { hint: string; className: string } 
         'bg-rose-500/[0.14] text-rose-600 ring-1 ring-rose-500/25 dark:text-rose-300',
     };
   }
-  if (reason.includes('ASK_CRASHING_2S')) {
+  if (reason.includes('ASK_CRASHING_2S') || reason.includes('PERP_')) {
     return {
-      hint: '2 秒內盤口急跌，防接飛刀攔截',
+      hint: '盤口急跌 / Perp 前瞻護欄攔截',
       className:
         'bg-rose-500/[0.14] text-rose-600 ring-1 ring-rose-500/25 dark:text-rose-300',
+    };
+  }
+  if (reason.includes('BUCKET_TRADE_LIMIT') || reason.includes('CONCURRENT_BUCKET_CAP')) {
+    return {
+      hint: '同一 5m 燭台已達單筆/曝險上限（防相關連爆倉）',
+      className:
+        'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300',
+    };
+  }
+  if (reason.includes('SPREAD_TOO_WIDE') || reason.includes('OBI_')) {
+    return {
+      hint: '盤口價差過寬或買賣失衡，暫停進場',
+      className:
+        'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300',
+    };
+  }
+  if (reason.includes('EDGE_CONFIRMING')) {
+    return {
+      hint: '邊際持續確認中，等待穩定訊號',
+      className:
+        'bg-[#3B82F6]/[0.12] text-[#2563EB] dark:text-[#60A5FA]',
     };
   }
   if (reason.includes('DIVERGENCE')) {
@@ -358,7 +397,7 @@ function getEvalStatusMeta(reason: string): { hint: string; className: string } 
   }
   if (reason.includes('HIGH_PX_')) {
     return {
-      hint: '≥$0.82 高負偏態合約需等剩餘 ≤60s 先准進場',
+      hint: `≥$0.82 高負偏態合約需等剩餘 ≤${Math.round(highPriceMaxSecs)}s 先准進場`,
       className:
         'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300',
     };
@@ -386,7 +425,10 @@ function getEvalStatusMeta(reason: string): { hint: string; className: string } 
   }
   if (reason.includes('BELOW_EDGE')) {
     return {
-      hint: '淨 EV 未過分價位邊際或 ROI ≥ 4.5% 門檻',
+      hint:
+        minRoiPct > 0
+          ? `淨 EV 未過邊際或 ROI ≥ ${(minRoiPct * 100).toFixed(1)}% 門檻`
+          : '淨 EV 未過分價位邊際門檻',
       className:
         'bg-[#3B82F6]/[0.12] text-[#2563EB] dark:text-[#60A5FA]',
     };
@@ -418,9 +460,21 @@ export function ShadowPaperPanel({
   onToggleWatchdog,
 }: ShadowPaperPanelProps) {
   const [draftUrl, setDraftUrl] = useState<string>(apiBase);
+  const [urlError, setUrlError] = useState<string | null>(null);
   const [tradeFilter, setTradeFilter] = useState<'all' | 'filled' | 'blocked' | 'plan_c'>('all');
   const [wdResetting, setWdResetting] = useState(false);
   const [wdResetMsg, setWdResetMsg] = useState<string | null>(null);
+  const wdResetAbortRef = useRef<AbortController | null>(null);
+  const wdResetTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (wdResetTimerRef.current != null) {
+        window.clearTimeout(wdResetTimerRef.current);
+      }
+      wdResetAbortRef.current?.abort();
+    };
+  }, []);
 
   const wdCooldownLeftMins = useMemo(() => {
     const wd = data?.watchdog;
@@ -429,7 +483,15 @@ export function ShadowPaperPanel({
       wd.trigger_kind === 'CONSECUTIVE_LOSSES' ||
       Boolean(wd.trigger_reason?.startsWith('CONSECUTIVE_LOSSES_LIMIT'));
     const cdMins = wd.consec_cooldown_mins ?? data?.active_config?.watchdog_consec_cooldown_mins ?? 0;
-    if (!isConsec || cdMins <= 0 || wd.triggered_at_ts == null || lastUpdatedTs == null) {
+    if (
+      !isConsec ||
+      !Number.isFinite(cdMins) ||
+      cdMins <= 0 ||
+      typeof wd.triggered_at_ts !== 'number' ||
+      !Number.isFinite(wd.triggered_at_ts) ||
+      typeof lastUpdatedTs !== 'number' ||
+      !Number.isFinite(lastUpdatedTs)
+    ) {
       return null;
     }
     const elapsedSecs = lastUpdatedTs / 1000 - wd.triggered_at_ts;
@@ -442,6 +504,17 @@ export function ShadowPaperPanel({
       setWdResetMsg('後端網址無效或非 HTTPS');
       return;
     }
+    if (wdResetTimerRef.current != null) {
+      window.clearTimeout(wdResetTimerRef.current);
+    }
+    wdResetAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    let timedOut = false;
+    wdResetAbortRef.current = ctrl;
+    wdResetTimerRef.current = window.setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, 10000);
     setWdResetting(true);
     setWdResetMsg(null);
     try {
@@ -452,22 +525,39 @@ export function ShadowPaperPanel({
         method: 'POST',
         headers,
         body: JSON.stringify({ reset_drawdown_baseline: false }),
+        signal: ctrl.signal,
       });
       if (res.status === 404) {
         setWdResetMsg('後端尚未部署 v10.6+ 重置 API');
         return;
       }
+      if (res.status === 401) {
+        setWdResetMsg('需要管理密碼驗證（HTTP 401），請先喺設定頁填寫 X-Admin-Token');
+        return;
+      }
       const json = await res.json().catch(() => ({}));
-      if (!res.ok || json.ok === false) {
-        setWdResetMsg(json.error || `重置失敗（HTTP ${res.status}）`);
+      if (!res.ok || json?.ok !== true) {
+        setWdResetMsg(json?.error || `重置失敗（HTTP ${res.status}）`);
         return;
       }
       setWdResetMsg('已手動解鎖（保留當日回撤基線）');
       onRefresh();
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        if (timedOut) {
+          setWdResetMsg('重置請求逾時（10s），請確認後端狀態後重試');
+        }
+        return;
+      }
       setWdResetMsg(err instanceof Error ? err.message : '網路錯誤');
     } finally {
-      setWdResetting(false);
+      if (wdResetAbortRef.current === ctrl) {
+        if (wdResetTimerRef.current != null) {
+          window.clearTimeout(wdResetTimerRef.current);
+          wdResetTimerRef.current = null;
+        }
+        setWdResetting(false);
+      }
     }
   };
 
@@ -494,10 +584,48 @@ export function ShadowPaperPanel({
     return tradeGroups.filter((g) => g.hasPlanC);
   }, [tradeGroups, tradeFilter]);
 
+  const filteredExportRows = useMemo(() => {
+    if (tradeFilter === 'all') {
+      return filteredTradeGroups.flatMap((g) => g.rows);
+    }
+    if (tradeFilter === 'filled') {
+      return filteredTradeGroups.flatMap((g) =>
+        g.rows.filter((r) => r.fill_status === 'FILLED')
+      );
+    }
+    if (tradeFilter === 'blocked') {
+      return filteredTradeGroups.flatMap((g) =>
+        g.rows.filter(
+          (r) =>
+            r.fill_status === 'BLOCKED_SOFT_BAN' ||
+            r.fill_status === 'BLOCKED_WATCHDOG' ||
+            r.fill_status === 'MISSED_SLIPPAGE'
+        )
+      );
+    }
+    return filteredTradeGroups.flatMap((g) =>
+      g.rows.filter((r) => r.ledger_type === 'plan_c')
+    );
+  }, [filteredTradeGroups, tradeFilter]);
+
   const handleSaveUrl = (e: React.FormEvent) => {
     e.preventDefault();
-    onSaveApiBase(draftUrl.trim().replace(/\/+$/, ''));
+    const cleaned = draftUrl.trim().replace(/\/+$/, '');
+    if (cleaned && !isAllowedBackendUrl(cleaned)) {
+      setUrlError('後端網址必須使用 https://（本機測試可允許 http://localhost 或 http://127.0.0.1）');
+      return;
+    }
+    setUrlError(null);
+    onSaveApiBase(cleaned);
   };
+
+  const activeMode = data?.mode || 'SHADOW_READ_ONLY';
+  const backendMajor = parseBackendMajorVersion(data?.strategy_version);
+  const extraAssetsList = data?.active_config?.extra_market_assets ?? [];
+  const assetBadgeSummary = [
+    (data?.active_config?.market_asset ?? 'eth').toUpperCase(),
+    ...extraAssetsList.map((a) => a.toUpperCase()),
+  ].join('/');
 
   return (
     <div className="flex flex-col gap-4">
@@ -512,7 +640,7 @@ export function ShadowPaperPanel({
               影子引擎後端連線
             </div>
             <div className="text-[12px] text-slate-500 dark:text-[#8B92A5]">
-              唯讀隔離模式（SHADOW_READ_ONLY），僅讀取 /paper.json
+              運行模式（{activeMode}），僅讀取 /paper.json
               {lastUpdatedTs
                 ? ` · 上次同步 ${new Date(lastUpdatedTs).toLocaleTimeString('zh-Hant', { hour12: false })}`
                 : ''}
@@ -520,31 +648,39 @@ export function ShadowPaperPanel({
           </div>
         </div>
 
-        <form onSubmit={handleSaveUrl} className="flex w-full items-center gap-2 sm:w-auto">
-          <input
-            type="url"
-            value={draftUrl}
-            onChange={(e) => setDraftUrl(e.target.value)}
-            placeholder="https://your-shadow-backend.example"
-            className="h-9 min-w-0 flex-1 rounded-xl border border-slate-900/[0.1] bg-slate-50 px-3 text-[12.5px] text-slate-900 placeholder:text-slate-400 focus:border-[#3B82F6] focus:outline-none dark:border-white/[0.1] dark:bg-[#0B0D13] dark:text-white sm:w-[270px]"
-          />
-          <button
-            type="submit"
-            className="h-9 shrink-0 cursor-pointer rounded-xl bg-[#3B82F6] px-3.5 text-[12.5px] font-medium text-white shadow-[0_2px_10px_rgba(59,130,246,0.35)] transition-all hover:bg-[#4F90F8] active:scale-[0.96]"
-          >
-            連線
-          </button>
-          {apiBase && (
+        <form onSubmit={handleSaveUrl} className="flex w-full flex-col gap-1 sm:w-auto sm:items-end">
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+            <input
+              type="url"
+              value={draftUrl}
+              onChange={(e) => {
+                setDraftUrl(e.target.value);
+                if (urlError) setUrlError(null);
+              }}
+              placeholder="https://your-shadow-backend.example"
+              className="h-9 min-w-0 flex-1 rounded-xl border border-slate-900/[0.1] bg-slate-50 px-3 text-[12.5px] text-slate-900 placeholder:text-slate-400 focus:border-[#3B82F6] focus:outline-none dark:border-white/[0.1] dark:bg-[#0B0D13] dark:text-white sm:w-[270px]"
+            />
             <button
-              type="button"
-              onClick={onRefresh}
-              aria-label="重新整理"
-              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-slate-900/[0.08] text-slate-500 transition-colors hover:bg-slate-900/[0.05] dark:border-white/[0.08] dark:text-[#8B92A5] dark:hover:bg-white/[0.06]"
+              type="submit"
+              className="h-9 shrink-0 cursor-pointer rounded-xl bg-[#3B82F6] px-3.5 text-[12.5px] font-medium text-white shadow-[0_2px_10px_rgba(59,130,246,0.35)] transition-all hover:bg-[#4F90F8] active:scale-[0.96]"
             >
-              <RefreshCw
-                className={`h-4 w-4 ${loading ? 'animate-spin text-[#3B82F6]' : ''}`}
-              />
+              連線
             </button>
+            {apiBase && (
+              <button
+                type="button"
+                onClick={onRefresh}
+                aria-label="重新整理"
+                className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-slate-900/[0.08] text-slate-500 transition-colors hover:bg-slate-900/[0.05] dark:border-white/[0.08] dark:text-[#8B92A5] dark:hover:bg-white/[0.06]"
+              >
+                <RefreshCw
+                  className={`h-4 w-4 ${loading ? 'animate-spin text-[#3B82F6]' : ''}`}
+                />
+              </button>
+            )}
+          </div>
+          {urlError && (
+            <span className="text-[11px] text-rose-500 dark:text-rose-400">{urlError}</span>
           )}
         </form>
       </div>
@@ -576,25 +712,25 @@ export function ShadowPaperPanel({
           {data?.strategy_version && (
             <span
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                data.strategy_version.includes('v10') || data.strategy_version.includes('v9') || data.strategy_version.includes('twap5') || data.strategy_version.includes('mhvol') || data.strategy_version.includes('v8')
+                backendMajor >= 10 || data.strategy_version.includes('v9') || data.strategy_version.includes('twap5') || data.strategy_version.includes('mhvol') || data.strategy_version.includes('v8')
                   ? 'bg-[#10B981]/[0.14] text-[#059669] ring-1 ring-[#10B981]/25 dark:text-[#34D399]'
                   : 'bg-amber-500/[0.15] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300'
               }`}
             >
-              {data.strategy_version.includes('v10')
-                ? `${data.strategy_version} (${(data.active_config?.market_asset ?? 'eth').toUpperCase()} 5m · Perp護欄${data.active_config?.maker_enabled === false ? ' · 純 Taker' : ` · 雙邊≥${Math.round((data.active_config?.maker_min_spread ?? 0.04) * 100)}¢ Maker`})${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+              {backendMajor >= 10
+                ? `${data.strategy_version} (${assetBadgeSummary} 5m${typeof data.active_config?.max_trades_per_bucket === 'number' ? ` · 燭限${data.active_config.max_trades_per_bucket}` : ''}${data.active_config?.maker_enabled === false ? ' · 純 Taker' : ''})${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
                 : data.strategy_version.includes('v9')
-                  ? `後端運行 v9-eth5m（可升 v10）${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                  ? `後端運行 v9-eth5m（可升 v12.5）${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
                   : data.strategy_version.includes('twap5')
-                    ? `後端運行 v8-twap5（可升 v9-eth5m）${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                    ? `後端運行 v8-twap5（可升 v12.5）${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
                     : data.strategy_version.includes('mhvol')
-                      ? `後端運行 v8-mhvol（可升 v9-eth5m）${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
+                      ? `後端運行 v8-mhvol（可升 v12.5）${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
                       : data.strategy_version.includes('v8')
                         ? `後端運行 v8${data.ledger_epoch ? ` · ${data.ledger_epoch}` : ''}`
                         : data.strategy_version.includes('v7')
-                          ? '後端運行 v7（待升 v9）'
+                          ? '後端運行 v7（待升 v12.5）'
                           : data.strategy_version.includes('v6')
-                            ? '後端運行 v6（待升 v9）'
+                            ? '後端運行 v6（待升 v12.5）'
                             : `後端舊版 (${data.strategy_version})`}
             </span>
           )}
@@ -654,11 +790,13 @@ export function ShadowPaperPanel({
                 {(data.active_config?.market_asset ?? (data.active_window?.window_id?.startsWith('btc-') ? 'btc' : 'eth')).toUpperCase()}/USD 中價
               </div>
               <div className="tabular-nums mt-1 text-[22px] font-bold text-slate-900 dark:text-white">
-                ${data.spot_mid && data.spot_mid > 0 ? data.spot_mid.toFixed(2) : '--'}
+                {typeof data.spot_mid === 'number' && Number.isFinite(data.spot_mid) && data.spot_mid > 0
+                  ? `$${data.spot_mid.toFixed(2)}`
+                  : '--'}
               </div>
               <div className="tabular-nums mt-0.5 text-[11px] text-slate-500 dark:text-[#8B92A5]">
-                價差 ${(data.spot_spread ?? 0).toFixed(2)}
-                {typeof data.basis_bn_cb === 'number'
+                價差 {typeof data.spot_spread === 'number' && Number.isFinite(data.spot_spread) ? `$${data.spot_spread.toFixed(2)}` : '--'}
+                {typeof data.basis_bn_cb === 'number' && Number.isFinite(data.basis_bn_cb)
                   ? ` · BN-CB ${data.basis_bn_cb >= 0 ? '+' : ''}${data.basis_bn_cb.toFixed(2)}`
                   : ''}
               </div>
@@ -689,8 +827,8 @@ export function ShadowPaperPanel({
             <div className="bento-card p-4">
               {(() => {
                 const wdEnabled = data.watchdog
-                  ? data.watchdog.enabled !== false
-                  : data.active_config?.watchdog_enabled !== false;
+                  ? Boolean(data.watchdog.enabled)
+                  : Boolean(data.active_config?.watchdog_enabled);
                 const wdLocked = wdEnabled && Boolean(data.watchdog?.kill_switch_active);
                 return (
                   <>
@@ -734,8 +872,9 @@ export function ShadowPaperPanel({
                       {typeof data.watchdog?.max_consec_losses === 'number'
                         ? `/${data.watchdog.max_consec_losses}`
                         : ''}{' '}
-                      | 回撤 {((data.watchdog?.daily_drawdown_pct ?? 0) * 100).toFixed(2)}%
+                      | 回撤 {fmtFixed((data.watchdog?.daily_drawdown_pct ?? 0) * 100, 2)}%
                       {typeof data.watchdog?.daily_peak_bankroll === 'number' &&
+                      Number.isFinite(data.watchdog.daily_peak_bankroll) &&
                       data.watchdog.daily_peak_bankroll > 0
                         ? ` · 峰值 $${data.watchdog.daily_peak_bankroll.toFixed(2)}`
                         : ''}
@@ -782,16 +921,84 @@ export function ShadowPaperPanel({
                   : data.calibration_version || '--'}
               </div>
               <div className="tabular-nums mt-1 text-[11px] text-slate-500 dark:text-[#8B92A5]">
-                {data.active_config?.har_rv_floor ? 'HAR-σ' : 'σ-15/60'}{' '}
-                {((data.sigma_ewma ?? 0) * 100).toFixed(4)}% · 分位{' '}
-                {((data.vol_quantile ?? 0) * 100).toFixed(0)}%
+                {data.active_config?.vol_model === 'short_term'
+                  ? 'σ-short'
+                  : data.active_config?.har_rv_floor
+                    ? 'HAR-σ'
+                    : data.active_config?.vol_model || 'σ-15/60'}{' '}
+                {fmtFixed((data.sigma_ewma ?? 0) * 100, 4)}% · 分位{' '}
+                {fmtFixed((data.vol_quantile ?? 0) * 100, 0)}%
               </div>
             </div>
           </div>
 
+          {/* Extra Assets Live Strip (4-asset multi-market support) */}
+          {data.extra_assets && data.extra_assets.length > 0 && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {data.extra_assets.map((ea) => (
+                <div key={ea.asset} className="bento-card flex flex-col gap-1.5 p-3.5 text-[12px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900 dark:text-white">
+                      {ea.asset.toUpperCase()}-UpDown-5m
+                    </span>
+                    <span className="flex items-center gap-1 text-[10.5px] font-medium">
+                      <span
+                        className={`rounded px-1.5 py-0.5 ${
+                          ea.binance_ok
+                            ? 'bg-[#10B981]/12 text-[#059669] dark:text-[#34D399]'
+                            : 'bg-slate-900/[0.06] text-slate-500 dark:bg-white/[0.08] dark:text-[#9CA3AF]'
+                        }`}
+                      >
+                        BN
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 ${
+                          ea.polymarket_ok
+                            ? 'bg-[#10B981]/12 text-[#059669] dark:text-[#34D399]'
+                            : 'bg-slate-900/[0.06] text-slate-500 dark:bg-white/[0.08] dark:text-[#9CA3AF]'
+                        }`}
+                      >
+                        PM
+                      </span>
+                    </span>
+                  </div>
+                  <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-slate-600 dark:text-[#CBD5E1]">
+                    <span>
+                      S_t{' '}
+                      {typeof ea.spot_mid === 'number' && Number.isFinite(ea.spot_mid) && ea.spot_mid > 0
+                        ? `$${ea.spot_mid.toFixed(ea.spot_mid < 10 ? 4 : 2)}`
+                        : '--'}
+                    </span>
+                    <span>
+                      K{' '}
+                      {typeof ea.strike_k === 'number' && Number.isFinite(ea.strike_k) && ea.strike_k > 0
+                        ? `$${ea.strike_k.toFixed(ea.strike_k < 10 ? 4 : 2)}`
+                        : '--'}
+                    </span>
+                  </div>
+                  <div className="tabular-nums flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-[#8B92A5]">
+                    <span>
+                      UP {ea.up_best_ask != null ? `$${fmtFixed(ea.up_best_ask, 2)}` : '--'} / DN{' '}
+                      {ea.down_best_ask != null ? `$${fmtFixed(ea.down_best_ask, 2)}` : '--'}
+                    </span>
+                    {ea.status_reason && (
+                      <span className="max-w-[130px] truncate" title={ea.status_reason}>
+                        {ea.status_reason}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Live TWAP60 Evaluation Telemetry */}
           {data.last_eval && (() => {
-            const evMeta = getEvalStatusMeta(data.last_eval.status_reason);
+            const evMeta = getEvalStatusMeta(
+              data.last_eval.status_reason,
+              data.active_config?.high_price_max_secs ?? 60,
+              data.active_config?.min_roi_pct ?? 0
+            );
             const officialLocked = Boolean(
               data.last_eval.official_strike_locked ?? data.active_window?.official_strike_locked
             );
@@ -914,13 +1121,19 @@ export function ShadowPaperPanel({
             const c = data.plan_c;
             const b = data.plan_b;
             const m = data.maker ?? null;
-            const fmtPnl = (v: number) => `${v >= 0 ? '+' : ''}$${v.toFixed(2)}`;
+            const fmtPnl = (v: number) => formatSignedUsd(v);
             const pnlCls = (v: number) =>
               v > 0
                 ? 'text-[#059669] dark:text-[#34D399]'
                 : v < 0
                   ? 'text-rose-500 dark:text-rose-400'
                   : 'text-slate-900 dark:text-white';
+            const fmtSettledPair = (l: typeof c | null) =>
+              !l ? '--' : l.settled_trades > 0 ? `${fmtFixed(l.actual_win_rate_pct, 1)}% / ${fmtFixed(l.avg_pred_prob_pct, 1)}%` : '-- / --';
+            const fmtSettledPct = (l: typeof c | null, val: number | undefined, digits = 2) =>
+              !l || l.settled_trades <= 0 || typeof val !== 'number' || !Number.isFinite(val)
+                ? '--'
+                : `${val.toFixed(digits)}%`;
             const rows: Array<{
               label: string;
               valC: string;
@@ -938,31 +1151,29 @@ export function ShadowPaperPanel({
               },
               {
                 label: '跳過 / 未成交率',
-                valC: `${c.skip_rate_pct.toFixed(1)}%`,
-                valB: `${b.skip_rate_pct.toFixed(1)}%`,
-                valM: m ? `${m.skip_rate_pct.toFixed(1)}%` : '--',
+                valC: `${fmtFixed(c.skip_rate_pct, 1)}%`,
+                valB: `${fmtFixed(b.skip_rate_pct, 1)}%`,
+                valM: m ? `${fmtFixed(m.skip_rate_pct, 1)}%` : '--',
               },
               {
                 label: '實際 / 預測勝率',
-                valC: `${c.actual_win_rate_pct.toFixed(1)}% / ${c.avg_pred_prob_pct.toFixed(1)}%`,
-                valB: `${b.actual_win_rate_pct.toFixed(1)}% / ${b.avg_pred_prob_pct.toFixed(1)}%`,
-                valM: m
-                  ? `${m.actual_win_rate_pct.toFixed(1)}% / ${m.avg_pred_prob_pct.toFixed(1)}%`
-                  : '--',
+                valC: fmtSettledPair(c),
+                valB: fmtSettledPair(b),
+                valM: fmtSettledPair(m),
               },
               {
                 label: '平均校準偏差',
-                valC: `${c.calibration_error_pct.toFixed(2)}%`,
-                valB: `${b.calibration_error_pct.toFixed(2)}%`,
-                valM: m ? `${m.calibration_error_pct.toFixed(2)}%` : '--',
+                valC: fmtSettledPct(c, c.calibration_error_pct, 2),
+                valB: fmtSettledPct(b, b.calibration_error_pct, 2),
+                valM: fmtSettledPct(m, m?.calibration_error_pct, 2),
               },
               ...(typeof c.binned_ece_pct === 'number'
                 ? [
                     {
                       label: '分箱 ECE (10-bin)',
-                      valC: `${c.binned_ece_pct.toFixed(2)}%`,
-                      valB: `${(b.binned_ece_pct ?? 0).toFixed(2)}%`,
-                      valM: m ? `${(m.binned_ece_pct ?? 0).toFixed(2)}%` : '--',
+                      valC: fmtSettledPct(c, c.binned_ece_pct, 2),
+                      valB: fmtSettledPct(b, b.binned_ece_pct, 2),
+                      valM: fmtSettledPct(m, m?.binned_ece_pct, 2),
                     },
                   ]
                 : []),
@@ -971,16 +1182,16 @@ export function ShadowPaperPanel({
                     {
                       label: 'Brier（模型 / 盤口 / 差）',
                       valC:
-                        c.brier_model != null
-                          ? `${c.brier_model.toFixed(4)} / ${c.brier_market != null ? c.brier_market.toFixed(4) : '--'}${c.brier_edge != null ? ` (${c.brier_edge >= 0 ? '+' : ''}${c.brier_edge.toFixed(4)})` : ''}`
+                        c.brier_model != null && Number.isFinite(c.brier_model)
+                          ? `${c.brier_model.toFixed(4)} / ${c.brier_market != null && Number.isFinite(c.brier_market) ? c.brier_market.toFixed(4) : '--'}${c.brier_edge != null && Number.isFinite(c.brier_edge) ? ` (${c.brier_edge >= 0 ? '+' : ''}${c.brier_edge.toFixed(4)})` : ''}`
                           : '--',
                       valB:
-                        b.brier_model != null
-                          ? `${b.brier_model.toFixed(4)} / ${b.brier_market != null ? b.brier_market.toFixed(4) : '--'}${b.brier_edge != null ? ` (${b.brier_edge >= 0 ? '+' : ''}${b.brier_edge.toFixed(4)})` : ''}`
+                        b.brier_model != null && Number.isFinite(b.brier_model)
+                          ? `${b.brier_model.toFixed(4)} / ${b.brier_market != null && Number.isFinite(b.brier_market) ? b.brier_market.toFixed(4) : '--'}${b.brier_edge != null && Number.isFinite(b.brier_edge) ? ` (${b.brier_edge >= 0 ? '+' : ''}${b.brier_edge.toFixed(4)})` : ''}`
                           : '--',
                       valM:
-                        m?.brier_model != null
-                          ? `${m.brier_model.toFixed(4)} / ${m.brier_market != null ? m.brier_market.toFixed(4) : '--'}${m.brier_edge != null ? ` (${m.brier_edge >= 0 ? '+' : ''}${m.brier_edge.toFixed(4)})` : ''}`
+                        m?.brier_model != null && Number.isFinite(m.brier_model)
+                          ? `${m.brier_model.toFixed(4)} / ${m.brier_market != null && Number.isFinite(m.brier_market) ? m.brier_market.toFixed(4) : '--'}${m.brier_edge != null && Number.isFinite(m.brier_edge) ? ` (${m.brier_edge >= 0 ? '+' : ''}${m.brier_edge.toFixed(4)})` : ''}`
                           : '--',
                     },
                   ]
@@ -989,17 +1200,17 @@ export function ShadowPaperPanel({
                 ? [
                     {
                       label: '統計顯著性 (t-stat)',
-                      valC: c.t_stat != null ? `${c.t_stat >= 0 ? '+' : ''}${c.t_stat.toFixed(2)}` : '--',
-                      valB: b.t_stat != null ? `${b.t_stat >= 0 ? '+' : ''}${b.t_stat.toFixed(2)}` : '--',
-                      valM: m?.t_stat != null ? `${m.t_stat >= 0 ? '+' : ''}${m.t_stat.toFixed(2)}` : '--',
+                      valC: c.t_stat != null && Number.isFinite(c.t_stat) ? `${c.t_stat >= 0 ? '+' : ''}${c.t_stat.toFixed(2)}` : '--',
+                      valB: b.t_stat != null && Number.isFinite(b.t_stat) ? `${b.t_stat >= 0 ? '+' : ''}${b.t_stat.toFixed(2)}` : '--',
+                      valM: m?.t_stat != null && Number.isFinite(m.t_stat) ? `${m.t_stat >= 0 ? '+' : ''}${m.t_stat.toFixed(2)}` : '--',
                     },
                   ]
                 : []),
               {
                 label: '逆向選擇中招率',
-                valC: `${c.adverse_selection_rate_pct.toFixed(1)}%`,
-                valB: `${b.adverse_selection_rate_pct.toFixed(1)}%`,
-                valM: m ? `${m.adverse_selection_rate_pct.toFixed(1)}%` : '--',
+                valC: fmtSettledPct(c, c.adverse_selection_rate_pct, 1),
+                valB: fmtSettledPct(b, b.adverse_selection_rate_pct, 1),
+                valM: fmtSettledPct(m, m?.adverse_selection_rate_pct, 1),
               },
               {
                 label: '軟封禁 / 熔斷攔截',
@@ -1018,9 +1229,9 @@ export function ShadowPaperPanel({
               },
               {
                 label: '最大回撤 (USD)',
-                valC: `$${c.max_drawdown_usd.toFixed(2)}`,
-                valB: `$${b.max_drawdown_usd.toFixed(2)}`,
-                valM: m ? `$${m.max_drawdown_usd.toFixed(2)}` : '--',
+                valC: `$${fmtFixed(c.max_drawdown_usd, 2)}`,
+                valB: `$${fmtFixed(b.max_drawdown_usd, 2)}`,
+                valM: m ? `$${fmtFixed(m.max_drawdown_usd, 2)}` : '--',
               },
             ];
             return (
@@ -1031,7 +1242,7 @@ export function ShadowPaperPanel({
                       方案 C（主帳本）vs 方案 B（Taker 對照）vs Maker（{data.active_config?.maker_enabled === false ? '已停用 · 歷史紀錄' : 'Post-Only 掛單對照'}）
                     </h2>
                     <p className="mt-0.5 text-[12px] text-slate-500 dark:text-[#8B92A5]">
-                      三個帳本共用同一套唯讀影子引擎（{data.strategy_version ?? 'plan-c-v10.7-auditfix'}）：方案 B 作無軟封禁／熔斷對照；
+                      三個帳本共用同一套唯讀影子引擎（{data.strategy_version ?? 'plan-c-v12.5-twap-lock-4asset'}）：方案 B 作無軟封禁／熔斷對照；
                       {data.active_config?.maker_enabled === false
                         ? ' Maker 被動報價目前已停用，只保留 SQLite 歷史紀錄供回顧（唔再產生報價或混入延遲統計）。'
                         : ` Maker 模擬 0% 費＋${Math.round((data.active_config?.maker_rebate_rate ?? 0.2) * 100)}% 返佣、雙邊價差≥${Math.round((data.active_config?.maker_min_spread ?? 0.04) * 100)}¢ 並嚴格跌穿先成交（含 Perp 撤單與三段式延遲）。`}
@@ -1116,11 +1327,10 @@ export function ShadowPaperPanel({
                 </span>
                 <button
                   type="button"
-                  disabled={filteredTradeGroups.length === 0}
+                  disabled={filteredExportRows.length === 0}
                   onClick={() => {
-                    const rows = filteredTradeGroups.flatMap((g) => g.rows);
                     downloadTradesCsv(
-                      rows,
+                      filteredExportRows,
                       buildCsvFilename(data.ledger_epoch, tradeFilter, data.active_config?.market_asset)
                     );
                   }}
@@ -1251,13 +1461,12 @@ export function ShadowPaperPanel({
                                 <span className="text-slate-600 dark:text-[#CBD5E1]">
                                   均價{' '}
                                   <strong className="text-slate-900 dark:text-white">
-                                    {row.fill_price_vwap != null
+                                    {row.fill_price_vwap != null && Number.isFinite(row.fill_price_vwap)
                                       ? `$${row.fill_price_vwap.toFixed(3)}`
                                       : '--'}
                                   </strong>{' '}
-                                  · 勝率 {(row.p_true * 100).toFixed(1)}% · EV{' '}
-                                  {row.ev_at_sig >= 0 ? '+' : ''}
-                                  {(row.ev_at_sig * 100).toFixed(2)}%
+                                  · 勝率 {fmtFixed(row.p_true * 100, 1)}% · EV{' '}
+                                  {formatSignedPct(row.ev_at_sig * 100, 2)}
                                 </span>
                                 <span
                                   className={`font-semibold ${
@@ -1271,7 +1480,7 @@ export function ShadowPaperPanel({
                                   }`}
                                 >
                                   {row.net_pnl != null
-                                    ? `${row.net_pnl >= 0 ? '+' : ''}$${row.net_pnl.toFixed(2)}`
+                                    ? formatSignedUsd(row.net_pnl)
                                     : row.fill_status === 'FILLED'
                                       ? '待結算'
                                       : '未成交'}
@@ -1327,14 +1536,13 @@ export function ShadowPaperPanel({
                                     </span>
                                   </td>
                                   <td className="py-2 pr-3 font-medium text-slate-900 dark:text-white">
-                                    {row.fill_price_vwap != null
+                                    {row.fill_price_vwap != null && Number.isFinite(row.fill_price_vwap)
                                       ? `$${row.fill_price_vwap.toFixed(3)}`
                                       : '--'}
                                   </td>
                                   <td className="py-2 pr-3 text-slate-600 dark:text-[#CBD5E1]">
-                                    {(row.p_true * 100).toFixed(1)}% /{' '}
-                                    {row.ev_at_sig >= 0 ? '+' : ''}
-                                    {(row.ev_at_sig * 100).toFixed(2)}%
+                                    {fmtFixed(row.p_true * 100, 1)}% /{' '}
+                                    {formatSignedPct(row.ev_at_sig * 100, 2)}
                                   </td>
                                   <td
                                     className={`py-2 pr-3 font-semibold ${
@@ -1348,7 +1556,7 @@ export function ShadowPaperPanel({
                                     }`}
                                   >
                                     {row.net_pnl != null
-                                      ? `${row.net_pnl >= 0 ? '+' : ''}$${row.net_pnl.toFixed(2)}`
+                                      ? formatSignedUsd(row.net_pnl)
                                       : row.fill_status === 'FILLED'
                                         ? '待結算'
                                         : '未成交'}
@@ -1380,7 +1588,7 @@ export function ShadowPaperPanel({
             const makerPriceMin = (data.active_config?.maker_price_min ?? 0.15).toFixed(2);
             const makerPriceMax = (data.active_config?.maker_price_max ?? 0.85).toFixed(2);
             const makerRebatePct = Math.round((data.active_config?.maker_rebate_rate ?? 0.2) * 100);
-            const makerEnabled = data.active_config?.maker_enabled !== false;
+            const makerEnabled = Boolean(data.active_config?.maker_enabled);
             const makerMinSpreadCents = Math.round((data.active_config?.maker_min_spread ?? 0.04) * 100);
             const makerRows = data.recent_maker_trades ?? [];
             return (
@@ -1455,15 +1663,14 @@ export function ShadowPaperPanel({
                           <span className="text-slate-600 dark:text-[#CBD5E1]">
                             限價{' '}
                             <strong className="text-slate-900 dark:text-white">
-                              {row.fill_price_vwap != null
+                              {row.fill_price_vwap != null && Number.isFinite(row.fill_price_vwap)
                                 ? `$${row.fill_price_vwap.toFixed(2)}`
-                                : row.best_ask_at_sig != null
+                                : row.best_ask_at_sig != null && Number.isFinite(row.best_ask_at_sig)
                                   ? `$${row.best_ask_at_sig.toFixed(2)} (限價)`
                                   : '--'}
                             </strong>{' '}
-                            · 勝率 {(row.p_true * 100).toFixed(1)}% · EV{' '}
-                            {row.ev_at_sig >= 0 ? '+' : ''}
-                            {(row.ev_at_sig * 100).toFixed(2)}%
+                            · 勝率 {fmtFixed(row.p_true * 100, 1)}% · EV{' '}
+                            {formatSignedPct(row.ev_at_sig * 100, 2)}
                           </span>
                           <span
                             className={`font-semibold ${
@@ -1477,7 +1684,7 @@ export function ShadowPaperPanel({
                             }`}
                           >
                             {row.net_pnl != null
-                              ? `${row.net_pnl >= 0 ? '+' : ''}$${row.net_pnl.toFixed(2)}`
+                              ? formatSignedUsd(row.net_pnl)
                               : row.fill_status === 'FILLED'
                                 ? '待結算'
                                 : '未成交'}
@@ -1543,15 +1750,14 @@ export function ShadowPaperPanel({
                               </span>
                             </td>
                             <td className="py-2 pr-3 font-medium text-slate-900 dark:text-white">
-                              {row.fill_price_vwap != null
+                              {row.fill_price_vwap != null && Number.isFinite(row.fill_price_vwap)
                                 ? `$${row.fill_price_vwap.toFixed(2)}`
-                                : row.best_ask_at_sig != null
+                                : row.best_ask_at_sig != null && Number.isFinite(row.best_ask_at_sig)
                                   ? `$${row.best_ask_at_sig.toFixed(2)} (限價)`
                                   : '--'}
                             </td>
                             <td className="py-2 pr-3 text-slate-600 dark:text-[#CBD5E1]">
-                              {(row.p_true * 100).toFixed(1)}% / {row.ev_at_sig >= 0 ? '+' : ''}
-                              {(row.ev_at_sig * 100).toFixed(2)}%
+                              {fmtFixed(row.p_true * 100, 1)}% / {formatSignedPct(row.ev_at_sig * 100, 2)}
                             </td>
                             <td
                               className={`py-2 pr-3 font-semibold ${
@@ -1565,7 +1771,7 @@ export function ShadowPaperPanel({
                               }`}
                             >
                               {row.net_pnl != null
-                                ? `${row.net_pnl >= 0 ? '+' : ''}$${row.net_pnl.toFixed(2)}`
+                                ? formatSignedUsd(row.net_pnl)
                                 : row.fill_status === 'FILLED'
                                   ? '待結算'
                                   : '未成交'}
@@ -1603,7 +1809,7 @@ export function ShadowPaperPanel({
               <>
                 <div className="flex flex-col gap-2.5 md:hidden">
                   {(data.buckets ?? []).map((b) => {
-                    const pct = Math.max(0, Math.min(100, Math.round(b.w_k * 100)));
+                    const pct = Number.isFinite(b.w_k) ? Math.max(0, Math.min(100, Math.round(b.w_k * 100))) : 0;
                     const barCls =
                       b.state === 'ALLOW'
                         ? 'bg-[#10B981]'
@@ -1629,7 +1835,7 @@ export function ShadowPaperPanel({
                           </span>
                         </div>
                         <div className="flex items-center gap-2 tabular-nums">
-                          <span className="w-14 font-semibold">W_k {b.w_k.toFixed(2)}</span>
+                          <span className="w-14 font-semibold">W_k {fmtFixed(b.w_k, 2)}</span>
                           <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-900/[0.08] dark:bg-white/[0.1]">
                             <div
                               className={`h-full rounded-full ${barCls}`}
@@ -1637,7 +1843,7 @@ export function ShadowPaperPanel({
                             />
                           </div>
                           <span className="text-slate-500 dark:text-[#8B92A5]">
-                            {(b.min_edge_k * 100).toFixed(2)}%
+                            {fmtFixed(b.min_edge_k * 100, 2)}%
                           </span>
                         </div>
                         <div className="flex justify-between tabular-nums text-[11px] text-slate-500 dark:text-[#8B92A5]">
@@ -1664,7 +1870,7 @@ export function ShadowPaperPanel({
                     </thead>
                     <tbody className="divide-y divide-slate-900/[0.05] tabular-nums dark:divide-white/[0.05]">
                       {(data.buckets ?? []).map((b) => {
-                        const pct = Math.max(0, Math.min(100, Math.round(b.w_k * 100)));
+                        const pct = Number.isFinite(b.w_k) ? Math.max(0, Math.min(100, Math.round(b.w_k * 100))) : 0;
                         const barCls =
                           b.state === 'ALLOW'
                             ? 'bg-[#10B981]'
@@ -1679,7 +1885,7 @@ export function ShadowPaperPanel({
                             </td>
                             <td className="py-2.5">
                               <div className="flex items-center gap-2">
-                                <span className="w-9 font-semibold">{b.w_k.toFixed(2)}</span>
+                                <span className="w-9 font-semibold">{fmtFixed(b.w_k, 2)}</span>
                                 <div className="h-2 w-20 overflow-hidden rounded-full bg-slate-900/[0.08] dark:bg-white/[0.1]">
                                   <div
                                     className={`h-full rounded-full ${barCls}`}
@@ -1701,7 +1907,7 @@ export function ShadowPaperPanel({
                                 {b.state}
                               </span>
                             </td>
-                            <td className="py-2.5">{(b.min_edge_k * 100).toFixed(2)}%</td>
+                            <td className="py-2.5">{fmtFixed(b.min_edge_k * 100, 2)}%</td>
                             <td className="py-2.5">
                               {b.sample_count} / {b.probe_count ?? 0}
                             </td>

@@ -1,5 +1,6 @@
 import { Activity, Cpu, Gauge, Wifi } from 'lucide-react';
 import type { ExecutionLatencyTelemetry, PaperPayload } from '../types/paper';
+import { fmtFixed } from '../utils/format';
 
 interface LatencyHealthCardProps {
   executionLatency: ExecutionLatencyTelemetry | null | undefined;
@@ -8,8 +9,14 @@ interface LatencyHealthCardProps {
 }
 
 function fmtAge(ms?: number): string {
-  if (ms == null || ms < 0) return '--';
-  return `${ms}ms`;
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '--';
+  return `${Math.round(ms)}ms`;
+}
+
+function feedBadgeCls(ok?: boolean): string {
+  if (ok === true) return 'bg-[#10B981]/12 text-[#059669] dark:text-[#34D399]';
+  if (ok === false) return 'bg-rose-500/12 text-rose-500';
+  return 'bg-slate-900/[0.06] text-slate-500 dark:bg-white/[0.07] dark:text-[#9CA3AF]';
 }
 
 export function LatencyHealthCard({
@@ -20,10 +27,10 @@ export function LatencyHealthCard({
   const probe = executionLatency?.probe;
   const last = executionLatency?.last_order;
   const isLiveProbe = probe?.status === 'LIVE';
-  const totalMs = last?.total_ms || 0;
+  const totalMs = typeof last?.total_ms === 'number' && Number.isFinite(last.total_ms) ? last.total_ms : 0;
 
   const pct = (part: number) =>
-    totalMs > 0 && part > 0 ? Math.max(0.5, (part / totalMs) * 100) : 0;
+    totalMs > 0 && Number.isFinite(part) && part > 0 ? Math.max(0.5, (part / totalMs) * 100) : 0;
 
   return (
     <section
@@ -60,10 +67,10 @@ export function LatencyHealthCard({
             <Wifi className="h-3 w-3" />
             CLOB 探針：{probe ? probe.status : '待連線'}
           </span>
-          {evalLatencyUs != null && evalLatencyUs > 0 && (
+          {typeof evalLatencyUs === 'number' && Number.isFinite(evalLatencyUs) && evalLatencyUs > 0 && (
             <span className="inline-flex items-center gap-1 rounded-full bg-slate-900/[0.05] px-2.5 py-0.5 tabular-nums text-[11.5px] font-medium text-slate-600 dark:bg-white/[0.06] dark:text-[#CBD5E1]">
               <Cpu className="h-3 w-3 text-[#3B82F6]" />
-              評估 {evalLatencyUs >= 1000 ? `${(evalLatencyUs / 1000).toFixed(2)}ms` : `${evalLatencyUs}µs`}
+              評估 {evalLatencyUs >= 1000 ? `${(evalLatencyUs / 1000).toFixed(2)}ms` : `${Math.round(evalLatencyUs)}µs`}
             </span>
           )}
         </div>
@@ -76,11 +83,13 @@ export function LatencyHealthCard({
             法蘭克福 → CLOB RTT
           </span>
           <span className="tabular-nums text-[20px] font-bold leading-tight text-slate-900 dark:text-white">
-            {probe?.ewma_rtt_ms != null ? `${probe.ewma_rtt_ms.toFixed(1)}ms` : '--'}
+            {probe?.ewma_rtt_ms != null && Number.isFinite(probe.ewma_rtt_ms)
+              ? `${fmtFixed(probe.ewma_rtt_ms, 1)}ms`
+              : '--'}
           </span>
           <span className="tabular-nums text-[11px] text-slate-500 dark:text-[#8B92A5]">
             {probe && probe.samples > 0
-              ? `區間 ${probe.min_rtt_ms?.toFixed(0) ?? '--'}–${probe.max_rtt_ms?.toFixed(0) ?? '--'}ms · ${probe.samples}次 (錯${probe.failures})`
+              ? `區間 ${fmtFixed(probe.min_rtt_ms, 0)}–${fmtFixed(probe.max_rtt_ms, 0)}ms · ${probe.samples}次 (錯${probe.failures})`
               : '每 25s 唯讀 GET /time'}
           </span>
         </div>
@@ -91,12 +100,12 @@ export function LatencyHealthCard({
           </span>
           <span className="tabular-nums text-[20px] font-bold leading-tight text-slate-900 dark:text-white">
             {executionLatency && executionLatency.sample_count > 0
-              ? `${executionLatency.p50_ms} / ${executionLatency.p95_ms}ms`
+              ? `${fmtFixed(executionLatency.p50_ms, 0)} / ${fmtFixed(executionLatency.p95_ms, 0)}ms`
               : '--'}
           </span>
           <span className="tabular-nums text-[11px] text-slate-500 dark:text-[#8B92A5]">
             {executionLatency && executionLatency.sample_count > 0
-              ? `平均 ${executionLatency.avg_total_ms.toFixed(0)}ms · 共 ${executionLatency.sample_count} 單`
+              ? `平均 ${fmtFixed(executionLatency.avg_total_ms, 0)}ms · 共 ${executionLatency.sample_count} 單`
               : '等待首筆模擬訂單'}
           </span>
         </div>
@@ -110,7 +119,7 @@ export function LatencyHealthCard({
           </span>
           <span className="tabular-nums text-[11px] text-slate-500 dark:text-[#8B92A5]">
             {executionLatency && executionLatency.sample_count > 0
-              ? `觸發率 ${((executionLatency.tail_spike_count / executionLatency.sample_count) * 100).toFixed(1)}%（目標 ~10%）`
+              ? `觸發率 ${fmtFixed((executionLatency.tail_spike_count / executionLatency.sample_count) * 100, 1)}%（目標 ~10%）`
               : '10% 機率 +100–250ms'}
           </span>
         </div>
@@ -121,31 +130,13 @@ export function LatencyHealthCard({
             三路行情源延遲
           </span>
           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 tabular-nums text-[12px] font-semibold">
-            <span
-              className={`rounded-md px-1.5 py-0.5 ${
-                feedHealth?.binance_ok
-                  ? 'bg-[#10B981]/12 text-[#059669] dark:text-[#34D399]'
-                  : 'bg-rose-500/12 text-rose-500'
-              }`}
-            >
+            <span className={`rounded-md px-1.5 py-0.5 ${feedBadgeCls(feedHealth?.binance_ok)}`}>
               BN {fmtAge(feedHealth?.binance_age_ms)}
             </span>
-            <span
-              className={`rounded-md px-1.5 py-0.5 ${
-                feedHealth?.coinbase_ok
-                  ? 'bg-[#10B981]/12 text-[#059669] dark:text-[#34D399]'
-                  : 'bg-rose-500/12 text-rose-500'
-              }`}
-            >
+            <span className={`rounded-md px-1.5 py-0.5 ${feedBadgeCls(feedHealth?.coinbase_ok)}`}>
               CB {fmtAge(feedHealth?.coinbase_age_ms)}
             </span>
-            <span
-              className={`rounded-md px-1.5 py-0.5 ${
-                feedHealth?.polymarket_ok
-                  ? 'bg-[#10B981]/12 text-[#059669] dark:text-[#34D399]'
-                  : 'bg-rose-500/12 text-rose-500'
-              }`}
-            >
+            <span className={`rounded-md px-1.5 py-0.5 ${feedBadgeCls(feedHealth?.polymarket_ok)}`}>
               PM {fmtAge(feedHealth?.polymarket_age_ms)}
             </span>
           </div>
